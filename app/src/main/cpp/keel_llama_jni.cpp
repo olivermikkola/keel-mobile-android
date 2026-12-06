@@ -1,4 +1,6 @@
 #include <jni.h>
+#include <algorithm>
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -43,6 +45,26 @@ struct KeelEmbedSession {
         if (model) llama_model_free(model);
     }
 };
+
+constexpr int32_t kDecisionContext = 4096;
+
+struct KeelDecisionSession {
+    llama_model *model = nullptr;
+    llama_context *ctx = nullptr;
+    std::string architecture;
+    std::atomic<bool> cancelled{false};
+
+    ~KeelDecisionSession() {
+        if (ctx) llama_free(ctx);
+        if (model) llama_model_free(model);
+    }
+};
+
+std::string model_metadata(llama_model *model, const std::string &key) {
+    char value[256];
+    return llama_model_meta_val_str(model, key.c_str(), value, sizeof(value)) >= 0
+        ? std::string(value) : std::string();
+}
 
 std::once_flag g_backend_init;
 
@@ -747,6 +769,162 @@ Java_com_keelmobile_android_inference_LlamaNative_nativeEmbed(
     jfloatArray out = env->NewFloatArray(sess->n_embd);
     env->SetFloatArrayRegion(out, 0, sess->n_embd, vec.data());
     return out;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_keelmobile_android_inference_LlamaNative_nativeLoadDecision(
+    JNIEnv *env, jobject, jstring jpath, jint threads
+) {
+    ensure_backend_initialized();
+    const char *path = env->GetStringUTFChars(jpath, nullptr);
+    if (!path) return 0;
+    auto session = std::make_unique<KeelDecisionSession>();
+    llama_model_params model_params = llama_model_default_params();
+    ggml_backend_dev_t cpu_devices[] = {nullptr};
+    model_params.devices = cpu_devices;
+    model_params.n_gpu_layers = 0;
+    session->model = llama_model_load_from_file(path, model_params);
+    env->ReleaseStringUTFChars(jpath, path);
+    if (!session->model) return 0;
+
+    session->architecture = model_metadata(session->model, "general.architecture");
+    if (model_metadata(session->model, session->architecture + ".decision.type") != "lfm3-d1") return 0;
+
+    llama_context_params params = llama_context_default_params();
+    // d1 convolutions reset between decode calls. One question must fit in one batch.
+    params.n_ctx = kDecisionContext;
+    params.n_batch = kDecisionContext;
+    params.n_ubatch = kDecisionContext;
+    params.n_seq_max = 1;
+    params.n_threads = std::max(1, static_cast<int>(threads));
+    params.n_threads_batch = params.n_threads;
+    params.offload_kqv = false;
+    params.op_offload = false;
+    params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    params.abort_callback = [](void *user) -> bool {
+        return static_cast<KeelDecisionSession *>(user)->cancelled.load();
+    };
+    params.abort_callback_data = session.get();
+    session->ctx = llama_init_from_model(session->model, params);
+    if (!session->ctx) return 0;
+    return reinterpret_cast<jlong>(session.release());
+}
+
+JNIEXPORT void JNICALL
+Java_com_keelmobile_android_inference_LlamaNative_nativeCancelDecision(JNIEnv *, jobject, jlong handle) {
+    if (handle) reinterpret_cast<KeelDecisionSession *>(handle)->cancelled.store(true);
+}
+
+JNIEXPORT void JNICALL
+Java_com_keelmobile_android_inference_LlamaNative_nativeUnloadDecision(JNIEnv *, jobject, jlong handle) {
+    delete reinterpret_cast<KeelDecisionSession *>(handle);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_keelmobile_android_inference_LlamaNative_nativeDecisionControlTokens(JNIEnv *env, jobject, jlong handle) {
+    if (!handle) return nullptr;
+    auto *session = reinterpret_cast<KeelDecisionSession *>(handle);
+    const llama_vocab *vocab = llama_model_get_vocab(session->model);
+    std::vector<std::string> tokens;
+    for (llama_token id = 0; id < llama_vocab_n_tokens(vocab); ++id) {
+        if (!llama_vocab_is_control(vocab, id)) continue;
+        const char *text = llama_vocab_get_text(vocab, id);
+        if (text && std::strlen(text) >= 2) tokens.emplace_back(text);
+    }
+    jclass string_class = env->FindClass("java/lang/String");
+    if (!string_class) return nullptr;
+    jobjectArray output = env->NewObjectArray(static_cast<jsize>(tokens.size()), string_class, nullptr);
+    if (!output) return nullptr;
+    for (jsize index = 0; index < static_cast<jsize>(tokens.size()); ++index) {
+        jstring value = env->NewStringUTF(tokens[static_cast<size_t>(index)].c_str());
+        if (!value) return nullptr;
+        env->SetObjectArrayElement(output, index, value);
+        env->DeleteLocalRef(value);
+    }
+    return output;
+}
+
+JNIEXPORT jdouble JNICALL
+Java_com_keelmobile_android_inference_LlamaNative_nativeDecisionTemperature(
+    JNIEnv *env, jobject, jlong handle, jstring kind, jint alternatives
+) {
+    if (!handle || !kind) return 1.0;
+    auto *session = reinterpret_cast<KeelDecisionSession *>(handle);
+    const char *key = env->GetStringUTFChars(kind, nullptr);
+    if (!key) return 1.0;
+    const std::string prefix = session->architecture + ".decision.temperature." + key;
+    env->ReleaseStringUTFChars(kind, key);
+    const char *bucket = alternatives <= 2 ? "2" : alternatives <= 5 ? "3_5" : alternatives <= 10 ? "6_10" : "11";
+    for (const auto &name : {prefix + "." + bucket, prefix}) {
+        const auto value = model_metadata(session->model, name);
+        char *end = nullptr;
+        const double parsed = std::strtod(value.c_str(), &end);
+        if (end != value.c_str() && *end == '\0' && std::isfinite(parsed) && parsed > 0) return parsed;
+    }
+    return 1.0;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_keelmobile_android_inference_LlamaNative_nativeDecisionTokens(
+    JNIEnv *env, jobject, jlong handle, jbyteArray text_bytes, jboolean parse_special
+) {
+    if (!handle || !text_bytes) return nullptr;
+    auto *session = reinterpret_cast<KeelDecisionSession *>(handle);
+    const jsize length = env->GetArrayLength(text_bytes);
+    if (length <= 0 || length > 500000) return nullptr;
+    std::string text(static_cast<size_t>(length), '\0');
+    env->GetByteArrayRegion(text_bytes, 0, length, reinterpret_cast<jbyte *>(text.data()));
+    if (env->ExceptionCheck()) return nullptr;
+    const auto *vocab = llama_model_get_vocab(session->model);
+    const int32_t needed = -llama_tokenize(vocab, text.data(), length, nullptr, 0, false, parse_special);
+    if (needed <= 0) return env->NewIntArray(0);
+    std::vector<llama_token> tokens(static_cast<size_t>(needed));
+    const int32_t count = llama_tokenize(vocab, text.data(), length, tokens.data(), needed, false, parse_special);
+    if (count < 0) return nullptr;
+    jintArray result = env->NewIntArray(count);
+    if (result) env->SetIntArrayRegion(result, 0, count, tokens.data());
+    return result;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_keelmobile_android_inference_LlamaNative_nativeDecisionLogits(
+    JNIEnv *env, jobject, jlong handle, jintArray prompt, jintArray labels
+) {
+    if (!handle || !prompt || !labels) return nullptr;
+    auto *session = reinterpret_cast<KeelDecisionSession *>(handle);
+    const jsize count = env->GetArrayLength(prompt);
+    const jsize alternatives = env->GetArrayLength(labels);
+    if (count <= 0 || count > kDecisionContext || alternatives <= 0 || alternatives > 80 || session->cancelled.load()) return nullptr;
+    std::vector<llama_token> tokens(static_cast<size_t>(count));
+    std::vector<llama_token> choices(static_cast<size_t>(alternatives));
+    env->GetIntArrayRegion(prompt, 0, count, tokens.data());
+    env->GetIntArrayRegion(labels, 0, alternatives, choices.data());
+    if (env->ExceptionCheck()) return nullptr;
+    const int32_t width = llama_vocab_n_tokens(llama_model_get_vocab(session->model));
+    for (auto id : choices) if (id < 0 || id >= width) return nullptr;
+    for (auto id : tokens) if (id < 0 || id >= width) return nullptr;
+
+    llama_memory_clear(llama_get_memory(session->ctx), true);
+    llama_batch batch = llama_batch_init(count, 0, 1);
+    batch.n_tokens = count;
+    for (int32_t i = 0; i < count; ++i) {
+        batch.token[i] = tokens[static_cast<size_t>(i)];
+        batch.pos[i] = i;
+        batch.n_seq_id[i] = 1;
+        batch.seq_id[i][0] = 0;
+        batch.logits[i] = (i == count - 1);
+    }
+    const int32_t status = llama_decode(session->ctx, batch);
+    llama_batch_free(batch);
+    if (status != 0 || session->cancelled.load()) return nullptr;
+    const float *logits = llama_get_logits_ith(session->ctx, count - 1);
+    if (!logits) return nullptr;
+    std::vector<jfloat> values;
+    values.reserve(static_cast<size_t>(alternatives));
+    for (auto id : choices) values.push_back(logits[id]);
+    jfloatArray output = env->NewFloatArray(alternatives);
+    if (output) env->SetFloatArrayRegion(output, 0, alternatives, values.data());
+    return output;
 }
 
 } // extern "C"

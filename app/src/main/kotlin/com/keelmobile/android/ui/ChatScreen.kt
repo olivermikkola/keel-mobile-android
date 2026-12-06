@@ -266,6 +266,10 @@ fun ChatScreen(
             }
         }
 
+        if (state.isStudioRunning) {
+            Text("Finishing studio work…", color = colors.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+
         voiceInputStatus?.let {
             Text(it, color = colors.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
@@ -510,6 +514,7 @@ fun ChatScreen(
                         }
                     } else {
                         FilledIconButton(
+                            enabled = !state.isStudioRunning,
                             onClick = {
                                 val toSend = composerText
                                 composerText = ""

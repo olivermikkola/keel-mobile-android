@@ -101,7 +101,7 @@ fun CarouselsScreen(state: KeelUiState, controller: KeelController) {
                                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }) { Text(if (photos.isEmpty()) "Choose photos" else "${photos.size} photos selected") }
                             if (!busy) {
-                                Button(enabled = photos.isNotEmpty() && brief.isNotBlank() && !state.isGenerating, onClick = {
+                                Button(enabled = photos.isNotEmpty() && brief.isNotBlank() && !state.isGenerating && !state.isStudioRunning, onClick = {
                                     error = null
                                     focus.clearFocus()
                                     controller.createCarousel(context.applicationContext, brief, photos.map(Uri::parse))

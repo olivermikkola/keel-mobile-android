@@ -31,6 +31,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.keelmobile.android.data.AndroidKeystoreCredentialStore
 import com.keelmobile.android.data.CarouselGallery
+import com.keelmobile.android.data.DecisionStore
 import com.keelmobile.android.data.InferenceForegroundService
 import com.keelmobile.android.data.LocalFolderBridge
 import com.keelmobile.android.data.ModelDownloadService
@@ -94,6 +95,7 @@ class KeelApplication : Application() {
             freeStorageBytes = freeStorage,
             scheduledStore = scheduledStore,
             carouselGallery = CarouselGallery(File(filesDir, "carousels")),
+            decisionStore = DecisionStore(File(storeDir, "decide.json")),
             onSyncSchedule = { task -> scheduledStore.syncWithWorkManager(this, task) },
             onCancelSchedule = { id -> scheduledStore.cancelInWorkManager(this, id) },
             localFolderBridge = folderBridge,
@@ -263,6 +265,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        controller.stopCarousel()
+        controller.stopDecide()
         stopDictating()
         stopSpeaking()
         super.onStop()

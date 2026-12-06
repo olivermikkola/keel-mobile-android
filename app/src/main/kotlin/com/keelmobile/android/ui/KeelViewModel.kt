@@ -1,5 +1,6 @@
 package com.keelmobile.android.ui
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -9,6 +10,8 @@ import com.keelmobile.android.data.AndroidToolHost
 import com.keelmobile.android.data.CarouselGallery
 import com.keelmobile.android.data.SavedCarousel
 import com.keelmobile.android.data.CredentialStore
+import com.keelmobile.android.data.DecisionSession
+import com.keelmobile.android.data.DecisionStore
 import com.keelmobile.android.data.GitHubPublisher
 import com.keelmobile.android.data.LibraryItem
 import com.keelmobile.android.data.LocalFolderBridge
@@ -22,6 +25,8 @@ import com.keelmobile.android.data.SavedTask
 import com.keelmobile.android.data.ScheduledTaskStore
 import com.keelmobile.android.data.TaskStore
 import com.keelmobile.android.data.UserPreferences
+import com.keelmobile.android.inference.AndroidDecisionEngine
+import com.keelmobile.android.inference.DecisionEngine
 import com.keelmobile.android.inference.AndroidLocalInference
 import com.keelmobile.android.inference.BenchmarkSummary
 import com.keelmobile.android.inference.LlamaNative
@@ -33,6 +38,9 @@ import com.keelmobile.harness.CarouselScript
 import com.keelmobile.harness.ChatMode
 import com.keelmobile.harness.ChatProject
 import com.keelmobile.harness.CustomInstructions
+import com.keelmobile.harness.DecisionDocument
+import com.keelmobile.harness.DecisionModel
+import com.keelmobile.harness.DecisionQuestion
 import com.keelmobile.harness.FileView
 import com.keelmobile.harness.GitHubPublishPlanner
 import com.keelmobile.harness.HarnessMessage
@@ -46,6 +54,7 @@ import com.keelmobile.harness.ToolCallText
 import com.keelmobile.harness.McpServerConfig
 import com.keelmobile.harness.McpProtocol
 import com.keelmobile.harness.DynamicToolSelector
+import com.keelmobile.harness.ModelCatalog
 import com.keelmobile.harness.MemoryFact
 import com.keelmobile.harness.PendingApproval
 import com.keelmobile.harness.ProposedEdit
@@ -80,6 +89,7 @@ enum class KeelRoute {
     LIBRARY,
     PROJECTS,
     CAROUSELS,
+    DECIDE,
     SCHEDULED,
     CUSTOMIZE,
     CONNECTIONS,
@@ -113,6 +123,10 @@ data class KeelUiState(
     val carouselSelection: String? = null,
     val carouselProgress: String? = null,
     val carouselError: String? = null,
+    val decision: DecisionSession = DecisionSession(),
+    val decisionAvailable: Boolean = true,
+    val decisionProgress: String? = null,
+    val decisionError: String? = null,
     val projects: List<ChatProject> = emptyList(),
     val projectsAvailable: Boolean = true,
     val openProjectId: String? = null,
@@ -145,6 +159,8 @@ data class KeelUiState(
     val activeTask: SavedTask
         get() = tasks.firstOrNull { it.id == activeTaskId } ?: SavedTask(id = activeTaskId)
 
+    val isStudioRunning: Boolean get() = carouselProgress != null || decisionProgress != null
+
     val activeProject: ChatProject?
         get() = projects.firstOrNull { it.id == activeTask.projectId }
 }
@@ -158,6 +174,8 @@ class KeelController(
     private val availableRamBytes: Long = totalRamBytes / 2,
     private val freeStorageBytes: Long = 32L * 1024 * 1024 * 1024,
     private val carouselGallery: CarouselGallery? = null,
+    private val decisionStore: DecisionStore? = null,
+    private val decisionEngine: DecisionEngine = AndroidDecisionEngine(),
     private val scheduledStore: ScheduledTaskStore? = null,
     private val onSyncSchedule: ((ScheduledTask) -> Unit)? = null,
     private val onCancelSchedule: ((String) -> Unit)? = null,
@@ -175,6 +193,7 @@ class KeelController(
     private var activeJob: Job? = null
     private var carouselJob: Job? = null
     private var carouselCancellation: InferenceCancellation? = null
+    private var decisionCancellation: InferenceCancellation? = null
     private var currentThermal = ThermalLevel.NOMINAL
     private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private val activeWorkspaces = mutableMapOf<String, TaskWorkspace>()
@@ -184,6 +203,7 @@ class KeelController(
         val loadedTasks = taskStore.loadTasks().ifEmpty { listOf(SavedTask()) }
         val prefs = taskStore.loadPreferences()
         val loadedProjects = runCatching { taskStore.loadProjects() }
+        val loadedDecision = runCatching { decisionStore?.load() ?: DecisionSession() }
         if (engine is AndroidLocalInference) {
             engine.preferVulkanGpu = prefs.useVulkanGpu
         }
@@ -194,6 +214,8 @@ class KeelController(
             preferences = prefs,
             projects = loadedProjects.getOrDefault(emptyList()),
             carousels = runCatching { carouselGallery?.load().orEmpty() }.getOrDefault(emptyList()),
+            decision = loadedDecision.getOrDefault(DecisionSession()),
+            decisionAvailable = loadedDecision.isSuccess,
             projectsAvailable = loadedProjects.isSuccess,
             connectors = taskStore.allConnectors(prefs),
             mcpAuthenticated = authenticatedConnectors(prefs),
@@ -217,6 +239,7 @@ class KeelController(
 
     fun navigate(route: KeelRoute) {
         if (route != KeelRoute.CAROUSELS) stopCarousel()
+        if (route != KeelRoute.DECIDE) stopDecide()
         if (route == KeelRoute.SCHEDULED && scheduledStore != null) {
             _state.update { it.copy(scheduledTasks = scheduledStore.load()) }
         }
@@ -481,7 +504,7 @@ class KeelController(
 
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        if (text.isEmpty() || _state.value.isGenerating || carouselJob != null) return
+        if (text.isEmpty() || _state.value.isGenerating || _state.value.isStudioRunning) return
 
         val modelState = _state.value.modelState
         val selected = modelState.selectedModel
@@ -885,7 +908,7 @@ class KeelController(
     // --- On-Device Benchmark ---
 
     fun runSelectedModelBenchmark() {
-        if (_state.value.isBenchmarking || _state.value.isGenerating) return
+        if (_state.value.isStudioRunning || _state.value.isBenchmarking || _state.value.isGenerating) return
         val selected = _state.value.modelState.selectedModel
         if (selected.id !in _state.value.modelState.installedIds) {
             _state.update { it.copy(bannerMessage = "Download ${selected.name} first to benchmark it.") }
@@ -1142,7 +1165,7 @@ class KeelController(
 
     fun createCarousel(context: Context, rawBrief: String, uris: List<Uri>) {
         val state = _state.value
-        if (carouselJob != null || state.isGenerating || state.isBenchmarking) return
+        if (state.isStudioRunning || state.isGenerating || state.isBenchmarking) return
         val gallery = carouselGallery ?: return
         val brief = rawBrief.trim()
         val model = state.modelState.selectedModel
@@ -1218,7 +1241,126 @@ class KeelController(
         }
     }
 
+    fun addDecideDocument(title: String, text: String) = updateDecision { session ->
+        require(session.documents.size < DecisionModel.MAX_DOCUMENTS) { "Remove a document first." }
+        val clean = text.trim()
+        require(clean.isNotEmpty() && clean.length <= DecisionModel.MAX_DOCUMENT_CHARS && '\u0000' !in clean) {
+            "Use a text document up to ${DecisionModel.MAX_DOCUMENT_CHARS} characters."
+        }
+        session.copy(
+            documents = session.documents + DecisionDocument(title.trim().take(80).ifBlank { "Pasted text" }, clean),
+            results = emptyList()
+        )
+    }
+
+    fun importDecideDocument(open: () -> Pair<String, InputStream?>) {
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val (title, stream) = open()
+                    val input = requireNotNull(stream) { "Could not open the document." }
+                    val reader = java.io.InputStreamReader(input, Charsets.UTF_8.newDecoder())
+                    val buffer = CharArray(4096)
+                    val content = StringBuilder()
+                    reader.use {
+                        while (true) {
+                            val count = it.read(buffer)
+                            if (count < 0) break
+                            require(content.length + count <= DecisionModel.MAX_DOCUMENT_CHARS) { "This document is too long." }
+                            content.append(buffer, 0, count)
+                        }
+                    }
+                    title to content.toString().removePrefix("\uFEFF")
+                }
+            }
+            result.onSuccess { (title, text) -> addDecideDocument(title, text) }
+                .onFailure { failure -> _state.update { it.copy(decisionError = failure.message ?: "Could not read the text document.") } }
+        }
+    }
+
+    fun removeDecideDocument(id: String) =
+        updateDecision { it.copy(documents = it.documents.filterNot { document -> document.id == id }, results = emptyList()) }
+
+    fun addDecideQuestion(question: DecisionQuestion) = updateDecision {
+        require(it.questions.size < DecisionModel.MAX_QUESTIONS) { "Remove a question first." }
+        question.validate()
+        it.copy(questions = it.questions + question, results = emptyList())
+    }
+
+    fun removeDecideQuestion(id: String) =
+        updateDecision { it.copy(questions = it.questions.filterNot { question -> question.id == id }, results = emptyList()) }
+
+    private fun updateDecision(transform: (DecisionSession) -> DecisionSession) {
+        if (decisionCancellation != null) return
+        try {
+            val state = _state.value
+            check(state.decisionAvailable) { "Keel could not open the saved Decide session." }
+            saveDecision(transform(state.decision))
+        } catch (e: Exception) {
+            _state.update { it.copy(decisionError = e.message ?: "Could not update Decide.") }
+        }
+    }
+
+    private fun saveDecision(session: DecisionSession) {
+        decisionStore?.save(session)
+        _state.update { it.copy(decision = session, decisionError = null) }
+    }
+
+    fun runDecide(context: Context) {
+        val state = _state.value
+        if (state.isStudioRunning || state.isGenerating || state.isBenchmarking) return
+        val model = ModelCatalog.decide
+        val issue = when {
+            !state.decisionAvailable -> "Keel could not open the saved Decide session."
+            ThermalPolicy.shouldStop(currentThermal) -> ThermalPolicy.userMessage(currentThermal)
+            model.id !in state.modelState.installedIds -> "Download ${model.name} in Models first."
+            state.decision.documents.isEmpty() || state.decision.questions.isEmpty() -> "Add a document and a question."
+            else -> null
+        }
+        if (issue != null) {
+            _state.update { it.copy(decisionError = issue) }
+            return
+        }
+        val cancellation = InferenceCancellation()
+        decisionCancellation = cancellation
+        _state.update { it.copy(decisionProgress = "Loading Decide…", decisionError = null) }
+        scope.launch {
+            try {
+                if (engine is AndroidLocalInference) engine.unload()
+                if (cancellation.isCancelled) throw CancellationException("Decide stopped.")
+                val memory = ActivityManager.MemoryInfo()
+                context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
+                check(!memory.lowMemory && memory.availMem >= 3_900_000_000L) {
+                    "Close other apps to free memory for the Decide model."
+                }
+                val results = decisionEngine.run(
+                    modelLibrary.modelFilePath(model).absolutePath,
+                    state.decision.documents,
+                    state.decision.questions,
+                    cancellation
+                ) { message ->
+                    _state.update { it.copy(decisionProgress = message) }
+                }
+                if (!cancellation.isCancelled) saveDecision(state.decision.copy(results = results))
+            } catch (_: CancellationException) {
+                _state.update { it.copy(decisionError = "Decide stopped.") }
+            } catch (e: Exception) {
+                _state.update { it.copy(decisionError = e.message ?: "Could not run Decide.") }
+            } finally {
+                decisionCancellation = null
+                _state.update { it.copy(decisionProgress = null) }
+            }
+        }
+    }
+
+    fun stopDecide() {
+        val cancellation = decisionCancellation ?: return
+        cancellation.cancel()
+        decisionEngine.cancel()
+    }
+
     fun onMemoryPressure() {
+        stopDecide()
         stopCarousel()
         stopGeneration()
         scope.launch {
@@ -1233,6 +1375,7 @@ class KeelController(
         currentThermal = level
         if (!ThermalPolicy.shouldStop(level)) return
         stopCarousel()
+        stopDecide()
         stopGeneration()
         scope.launch {
             if (engine is AndroidLocalInference) engine.unload()

@@ -270,8 +270,7 @@ object ModelCatalog {
         isUtility = true
     )
 
-    // Decide is hidden from the utility catalog until the Android Decide screen & runtime ship.
-    val utilities: List<LocalModel> = listOf(search)
+    val utilities: List<LocalModel> = listOf(search, decide)
 
     val catalog: List<LocalModel> = listOf(
         LocalModel(
