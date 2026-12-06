@@ -84,6 +84,14 @@ object LlamaNative {
     external fun nativeUnloadEmbeddingModel(handle: Long)
     external fun nativeEmbed(handle: Long, text: String): FloatArray?
 
+    external fun nativeLoadDecision(path: String, threads: Int): Long
+    external fun nativeCancelDecision(handle: Long)
+    external fun nativeUnloadDecision(handle: Long)
+    external fun nativeDecisionControlTokens(handle: Long): Array<String>?
+    external fun nativeDecisionTemperature(handle: Long, kind: String, alternatives: Int): Double
+    external fun nativeDecisionTokens(handle: Long, text: ByteArray, parseSpecial: Boolean): IntArray?
+    external fun nativeDecisionLogits(handle: Long, tokens: IntArray, labels: IntArray): FloatArray?
+
     fun safeHasGpuBackend(): Boolean =
         if (isAvailable) runCatching { nativeHasGpuBackend() }.getOrDefault(false) else false
 

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Slideshow
@@ -181,6 +182,11 @@ fun SidebarDrawerContent(
             item {
                 DrawerItem("Carousels", Icons.Default.FolderOpen, state.route == KeelRoute.CAROUSELS) {
                     onNavigate(KeelRoute.CAROUSELS)
+                }
+            }
+            item {
+                DrawerItem("Decide", Icons.AutoMirrored.Filled.Rule, state.route == KeelRoute.DECIDE) {
+                    onNavigate(KeelRoute.DECIDE)
                 }
             }
 

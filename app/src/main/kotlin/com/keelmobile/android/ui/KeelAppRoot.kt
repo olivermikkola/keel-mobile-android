@@ -114,6 +114,7 @@ fun KeelAppRoot(
             )
             KeelRoute.PROJECTS -> ProjectsScreen(state, controller)
             KeelRoute.CAROUSELS -> CarouselsScreen(state, controller)
+            KeelRoute.DECIDE -> DecideScreen(state, controller, onSharePreview)
             KeelRoute.LIBRARY -> LibraryScreen(
                 items = state.libraryItems,
                 onBack = { controller.navigate(KeelRoute.CHAT) },
