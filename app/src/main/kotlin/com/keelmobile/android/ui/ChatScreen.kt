@@ -131,6 +131,9 @@ fun ChatScreen(
     onExportChatClick: () -> Unit,
     onOpenPublishClick: () -> Unit,
     onDictateClick: () -> Unit,
+    voiceInputStatus: String? = null,
+    dictatedDraft: DictatedDraft? = null,
+    onDictatedDraftConsumed: () -> Unit = {},
     onSpeakText: (String) -> Unit,
     onApplyProposal: (String) -> Unit,
     onDiscardProposal: (String) -> Unit,
@@ -143,6 +146,14 @@ fun ChatScreen(
     var composerText by remember(task.id) { mutableStateOf("") }
     var plusMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(dictatedDraft, task.id) {
+        val draft = dictatedDraft ?: return@LaunchedEffect
+        if (draft.taskId == task.id) {
+            composerText = listOf(composerText.trim(), draft.text).filter(String::isNotEmpty).joinToString(" ")
+        }
+        onDictatedDraftConsumed()
+    }
 
     val selectedModel = state.modelState.selectedModel
     val modelInstalled = selectedModel.id in state.modelState.installedIds
@@ -253,6 +264,10 @@ fun ChatScreen(
             TextButton(onClick = onOpenActiveProject, modifier = Modifier.padding(horizontal = 12.dp)) {
                 Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+
+        voiceInputStatus?.let {
+            Text(it, color = colors.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
 
         state.bannerMessage?.let { msg ->
@@ -485,9 +500,13 @@ fun ChatScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("Stop", color = Color.White)
                         }
-                    } else if (composerText.isBlank()) {
+                    } else if (voiceInputStatus != null || composerText.isBlank()) {
                         IconButton(onClick = onDictateClick, modifier = Modifier.testTag("dictate_button")) {
-                            Icon(Icons.Default.Mic, contentDescription = "Dictate offline", tint = colors.accent)
+                            if (voiceInputStatus == null) {
+                                Icon(Icons.Default.Mic, contentDescription = "Dictate offline", tint = colors.accent)
+                            } else {
+                                Icon(Icons.Default.Stop, contentDescription = "Finish dictation", tint = colors.accent)
+                            }
                         }
                     } else {
                         FilledIconButton(
