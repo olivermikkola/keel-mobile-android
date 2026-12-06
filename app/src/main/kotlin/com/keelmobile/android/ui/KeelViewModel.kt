@@ -1,9 +1,13 @@
 package com.keelmobile.android.ui
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import com.keelmobile.android.data.AndroidKeystoreCredentialStore
 import com.keelmobile.android.data.AndroidSqliteDb
 import com.keelmobile.android.data.AndroidToolHost
+import com.keelmobile.android.data.CarouselGallery
+import com.keelmobile.android.data.SavedCarousel
 import com.keelmobile.android.data.CredentialStore
 import com.keelmobile.android.data.GitHubPublisher
 import com.keelmobile.android.data.LibraryItem
@@ -25,6 +29,7 @@ import com.keelmobile.harness.AgentLoop
 import com.keelmobile.harness.AgentPrompt
 import com.keelmobile.harness.AgentStepEvent
 import com.keelmobile.harness.AppPreset
+import com.keelmobile.harness.CarouselScript
 import com.keelmobile.harness.ChatMode
 import com.keelmobile.harness.ChatProject
 import com.keelmobile.harness.CustomInstructions
@@ -33,7 +38,11 @@ import com.keelmobile.harness.GitHubPublishPlanner
 import com.keelmobile.harness.HarnessMessage
 import com.keelmobile.harness.InferenceCancellation
 import com.keelmobile.harness.InferenceTelemetry
+import com.keelmobile.harness.LocalGenerationRequest
 import com.keelmobile.harness.LocalInferenceEngine
+import com.keelmobile.harness.ModelPrompt
+import com.keelmobile.harness.PromptMessage
+import com.keelmobile.harness.ToolCallText
 import com.keelmobile.harness.McpServerConfig
 import com.keelmobile.harness.McpProtocol
 import com.keelmobile.harness.DynamicToolSelector
@@ -50,6 +59,7 @@ import com.keelmobile.harness.ThermalPolicy
 import com.keelmobile.harness.UserMemory
 import com.keelmobile.harness.VisionImage
 import com.keelmobile.harness.WorkspaceChange
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +79,7 @@ enum class KeelRoute {
     MODELS,
     LIBRARY,
     PROJECTS,
+    CAROUSELS,
     SCHEDULED,
     CUSTOMIZE,
     CONNECTIONS,
@@ -98,6 +109,10 @@ data class KeelUiState(
     val activeTaskId: String = "",
     val modelState: ModelLibraryState = ModelLibraryState(),
     val preferences: UserPreferences = UserPreferences(),
+    val carousels: List<SavedCarousel> = emptyList(),
+    val carouselSelection: String? = null,
+    val carouselProgress: String? = null,
+    val carouselError: String? = null,
     val projects: List<ChatProject> = emptyList(),
     val projectsAvailable: Boolean = true,
     val openProjectId: String? = null,
@@ -142,6 +157,7 @@ class KeelController(
     private val totalRamBytes: Long,
     private val availableRamBytes: Long = totalRamBytes / 2,
     private val freeStorageBytes: Long = 32L * 1024 * 1024 * 1024,
+    private val carouselGallery: CarouselGallery? = null,
     private val scheduledStore: ScheduledTaskStore? = null,
     private val onSyncSchedule: ((ScheduledTask) -> Unit)? = null,
     private val onCancelSchedule: ((String) -> Unit)? = null,
@@ -157,6 +173,9 @@ class KeelController(
 
     private var activeCancellation: InferenceCancellation? = null
     private var activeJob: Job? = null
+    private var carouselJob: Job? = null
+    private var carouselCancellation: InferenceCancellation? = null
+    private var currentThermal = ThermalLevel.NOMINAL
     private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private val activeWorkspaces = mutableMapOf<String, TaskWorkspace>()
     private val activeSqlSandboxes = mutableMapOf<String, SqlSandbox>()
@@ -174,6 +193,7 @@ class KeelController(
             modelState = modelLibrary.state.value,
             preferences = prefs,
             projects = loadedProjects.getOrDefault(emptyList()),
+            carousels = runCatching { carouselGallery?.load().orEmpty() }.getOrDefault(emptyList()),
             projectsAvailable = loadedProjects.isSuccess,
             connectors = taskStore.allConnectors(prefs),
             mcpAuthenticated = authenticatedConnectors(prefs),
@@ -196,6 +216,7 @@ class KeelController(
     }
 
     fun navigate(route: KeelRoute) {
+        if (route != KeelRoute.CAROUSELS) stopCarousel()
         if (route == KeelRoute.SCHEDULED && scheduledStore != null) {
             _state.update { it.copy(scheduledTasks = scheduledStore.load()) }
         }
@@ -460,7 +481,7 @@ class KeelController(
 
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        if (text.isEmpty() || _state.value.isGenerating) return
+        if (text.isEmpty() || _state.value.isGenerating || carouselJob != null) return
 
         val modelState = _state.value.modelState
         val selected = modelState.selectedModel
@@ -1096,7 +1117,109 @@ class KeelController(
         }
     }
 
+    fun selectCarousel(id: String?) {
+        _state.update { it.copy(carouselSelection = id, carouselError = null) }
+    }
+
+    fun carouselFile(item: SavedCarousel, index: Int) = carouselGallery?.image(item, index)
+
+    fun deleteCarousel(id: String) {
+        if (carouselJob != null) return
+        val gallery = carouselGallery ?: return
+        try {
+            gallery.delete(id)
+            _state.update { it.copy(carousels = gallery.load(), carouselSelection = null, carouselError = null) }
+        } catch (_: Exception) {
+            _state.update { it.copy(carouselError = "Could not remove the saved carousel.") }
+        }
+    }
+
+    fun stopCarousel() {
+        val cancellation = carouselCancellation ?: return
+        cancellation.cancel()
+        if (engine is AndroidLocalInference) engine.cancelActive()
+    }
+
+    fun createCarousel(context: Context, rawBrief: String, uris: List<Uri>) {
+        val state = _state.value
+        if (carouselJob != null || state.isGenerating || state.isBenchmarking) return
+        val gallery = carouselGallery ?: return
+        val brief = rawBrief.trim()
+        val model = state.modelState.selectedModel
+        val issue = when {
+            ThermalPolicy.shouldStop(currentThermal) -> ThermalPolicy.userMessage(currentThermal)
+            uris.size !in 1..CarouselScript.MAX_PHOTOS -> "Choose 1 to ${CarouselScript.MAX_PHOTOS} photos."
+            brief.isEmpty() || brief.length > CarouselScript.MAX_BRIEF -> "Write a short brief for the carousel."
+            model.id !in state.modelState.installedIds -> "Download ${model.name} in Models first."
+            else -> null
+        }
+        if (issue != null) {
+            _state.update { it.copy(carouselError = issue) }
+            return
+        }
+
+        val cancellation = InferenceCancellation()
+        carouselCancellation = cancellation
+        _state.update { it.copy(carouselProgress = "Opening photos…", carouselError = null) }
+        carouselJob = scope.launch {
+            val photos = mutableListOf<Bitmap>()
+            fun checkCancelled() {
+                if (cancellation.isCancelled) throw CancellationException("Carousel stopped.")
+            }
+
+            try {
+                for (uri in uris) {
+                    checkCancelled()
+                    photos += withContext(Dispatchers.IO) {
+                        PhotoAttachmentHelper.decodeBitmap(context, uri, 1080) ?: error("Could not read one of the photos.")
+                    }
+                }
+                val path = modelLibrary.modelFilePath(model).absolutePath
+                val projector = model.visionFile?.let { modelLibrary.assetFile(it).absolutePath }
+                suspend fun reply(system: String, user: String, limit: Int, images: List<VisionImage> = emptyList()): String {
+                    checkCancelled()
+                    val rendered = ModelPrompt.render(
+                        family = model.family,
+                        system = system,
+                        messages = listOf(PromptMessage("user", user)),
+                        imageCounts = if (images.isEmpty()) emptyList() else listOf(images.size)
+                    )
+                    val reply = StringBuilder()
+                    engine.generate(
+                        LocalGenerationRequest(model, path, rendered, limit, projectorPath = projector, images = images),
+                        cancellation
+                    ) { reply.append(it) }
+                    checkCancelled()
+                    return ToolCallText.visibleReply(reply.toString())
+                }
+
+                val notes = if (projector == null) emptyList() else photos.mapIndexed { index, photo ->
+                    _state.update { it.copy(carouselProgress = "Looking at photo ${index + 1} of ${photos.size}…") }
+                    val image = withContext(Dispatchers.Default) { PhotoAttachmentHelper.toVisionImage(photo) }
+                    reply("Describe visible subjects and details in one short sentence.",
+                        "What is in this photo?", 70, listOf(image))
+                }
+                _state.update { it.copy(carouselProgress = "Writing the slides…") }
+                val copy = reply(CarouselScript.system(photos.size), CarouselScript.user(brief, notes), 96 + 56 * (photos.size + 2))
+                val slides = CarouselScript.parse(copy, photos.size)
+                _state.update { it.copy(carouselProgress = "Drawing the slides…") }
+                val saved = withContext(Dispatchers.IO) { gallery.save(brief.take(80), slides, photos, ::checkCancelled) }
+                _state.update { it.copy(carousels = listOf(saved) + it.carousels, carouselSelection = saved.id) }
+            } catch (_: CancellationException) {
+                _state.update { it.copy(carouselError = "Carousel stopped.") }
+            } catch (e: Exception) {
+                _state.update { it.copy(carouselError = e.message ?: "Could not make a carousel.") }
+            } finally {
+                photos.forEach(Bitmap::recycle)
+                carouselCancellation = null
+                carouselJob = null
+                _state.update { it.copy(carouselProgress = null) }
+            }
+        }
+    }
+
     fun onMemoryPressure() {
+        stopCarousel()
         stopGeneration()
         scope.launch {
             if (engine is AndroidLocalInference) engine.unload()
@@ -1107,7 +1230,9 @@ class KeelController(
     }
 
     fun onThermalStatusChanged(level: ThermalLevel) {
+        currentThermal = level
         if (!ThermalPolicy.shouldStop(level)) return
+        stopCarousel()
         stopGeneration()
         scope.launch {
             if (engine is AndroidLocalInference) engine.unload()

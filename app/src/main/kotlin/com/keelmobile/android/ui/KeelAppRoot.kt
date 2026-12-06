@@ -34,6 +34,8 @@ fun KeelAppRoot(
     BackHandler(enabled = drawerState.isOpen || state.route != KeelRoute.CHAT) {
         if (drawerState.isOpen) {
             scope.launch { drawerState.close() }
+        } else if (state.route == KeelRoute.CAROUSELS && state.carouselSelection != null) {
+            controller.selectCarousel(null)
         } else if (state.route == KeelRoute.PROJECTS && state.openProjectId != null) {
             controller.openProjects()
         } else {
@@ -111,6 +113,7 @@ fun KeelAppRoot(
                 onImportHfLink = { controller.importHuggingFaceLink(it) }
             )
             KeelRoute.PROJECTS -> ProjectsScreen(state, controller)
+            KeelRoute.CAROUSELS -> CarouselsScreen(state, controller)
             KeelRoute.LIBRARY -> LibraryScreen(
                 items = state.libraryItems,
                 onBack = { controller.navigate(KeelRoute.CHAT) },
