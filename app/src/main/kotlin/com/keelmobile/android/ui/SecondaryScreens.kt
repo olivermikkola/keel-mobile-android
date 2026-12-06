@@ -290,7 +290,7 @@ fun ConnectionsScreen(
     onBack: () -> Unit,
     onSaveGitHubToken: (String) -> Unit,
     onSaveBraveKey: (String) -> Unit,
-    onToggleConnector: (String) -> Unit
+    controller: KeelController
 ) {
     val colors = LocalKeelColors.current
     var ghToken by remember { mutableStateOf("") }
@@ -380,32 +380,10 @@ fun ConnectionsScreen(
                 }
             }
 
-            item {
-                Text("MCP Connectors", style = MaterialTheme.typography.titleSmall, color = colors.textMuted)
-            }
+            item { AddConnectorForm(controller::addConnector) }
 
-            items(state.connectors, key = { it.id }) { srv ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.hairline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(srv.name, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                            Text(
-                                if (srv.requiresAuth) "Account required · ${srv.endpointUrl}" else "No account required · ${srv.endpointUrl}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
-                            )
-                        }
-                        Switch(checked = srv.enabled, onCheckedChange = { onToggleConnector(srv.id) })
-                    }
-                }
+            items(state.connectors, key = { it.id }) { server ->
+                ConnectorSettings(server, state, controller)
             }
         }
     }

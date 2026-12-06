@@ -86,7 +86,7 @@ fun KeelAppRoot(
                 onApplyProposal = { controller.applyProposal(it) },
                 onDiscardProposal = { controller.discardProposal(it) },
                 onPreviewProposal = { controller.previewProposal(it) },
-                onResolveApproval = { controller.resolvePendingApproval(it) },
+                onResolveApproval = controller::resolvePendingApproval,
                 onDismissBanner = { controller.dismissBanner() }
             )
             KeelRoute.MODELS -> ModelsScreen(
@@ -130,7 +130,7 @@ fun KeelAppRoot(
                 onBack = { controller.navigate(KeelRoute.CHAT) },
                 onSaveGitHubToken = { controller.saveGitHubToken(it) },
                 onSaveBraveKey = { controller.saveBraveKey(it) },
-                onToggleConnector = { controller.toggleConnector(it) }
+                controller = controller
             )
             KeelRoute.ABOUT -> AboutScreen(
                 systemInfo = state.systemInfo,

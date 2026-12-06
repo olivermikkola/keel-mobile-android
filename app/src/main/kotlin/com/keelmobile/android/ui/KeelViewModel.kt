@@ -8,6 +8,7 @@ import com.keelmobile.android.data.CredentialStore
 import com.keelmobile.android.data.GitHubPublisher
 import com.keelmobile.android.data.LibraryItem
 import com.keelmobile.android.data.LocalFolderBridge
+import com.keelmobile.android.data.McpHttpClient
 import com.keelmobile.android.data.ModelLibraryManager
 import com.keelmobile.android.data.ModelLibraryState
 import com.keelmobile.android.data.PhotoAttachmentHelper
@@ -34,6 +35,8 @@ import com.keelmobile.harness.InferenceCancellation
 import com.keelmobile.harness.InferenceTelemetry
 import com.keelmobile.harness.LocalInferenceEngine
 import com.keelmobile.harness.McpServerConfig
+import com.keelmobile.harness.McpProtocol
+import com.keelmobile.harness.DynamicToolSelector
 import com.keelmobile.harness.MemoryFact
 import com.keelmobile.harness.PendingApproval
 import com.keelmobile.harness.ProposedEdit
@@ -99,6 +102,9 @@ data class KeelUiState(
     val projectsAvailable: Boolean = true,
     val openProjectId: String? = null,
     val connectors: List<McpServerConfig> = emptyList(),
+    val mcpAuthenticated: Set<String> = emptySet(),
+    val mcpLoading: Set<String> = emptySet(),
+    val mcpStatus: Map<String, String> = emptyMap(),
     val libraryItems: List<LibraryItem> = emptyList(),
     val scheduledTasks: List<ScheduledTask> = emptyList(),
     val isGenerating: Boolean = false,
@@ -143,6 +149,7 @@ class KeelController(
     private val recallStore: RecallStore? = null,
     private val gitHubPublisher: GitHubPublisher = GitHubPublisher(credentials),
     private val onInferenceForegroundStatus: ((modelName: String, status: String, running: Boolean) -> Unit)? = null,
+    private val mcpClient: McpHttpClient = McpHttpClient(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) {
     private val _state = MutableStateFlow(KeelUiState())
@@ -169,6 +176,7 @@ class KeelController(
             projects = loadedProjects.getOrDefault(emptyList()),
             projectsAvailable = loadedProjects.isSuccess,
             connectors = taskStore.allConnectors(prefs),
+            mcpAuthenticated = authenticatedConnectors(prefs),
             libraryItems = taskStore.buildLibraryIndex(loadedTasks),
             scheduledTasks = scheduledStore?.load().orEmpty(),
             deviceTotalRamBytes = totalRamBytes,
@@ -496,9 +504,18 @@ class KeelController(
                 val ws = workspaceFor(updatedTask.id)
                 val sql = sqlSandboxFor(updatedTask.id)
                 val prefs = _state.value.preferences
-                val allowsMemory = updatedTask.repositoryName == null &&
+                val isPlainChat = updatedTask.repositoryName == null &&
                     updatedTask.localFolderUri == null && updatedTask.appPreset == null
-                val enabledConnectors = _state.value.connectors.filter { it.enabled }
+                val eligibleConnectors = if (isPlainChat) {
+                    _state.value.connectors.filter { it.enabled }.map { server ->
+                        server.copy(tools = server.tools.filterNot { it.toolName in prefs.disabledMcpTools })
+                    }
+                } else emptyList()
+                val offered = DynamicToolSelector.select(text, eligibleConnectors.flatMap { it.tools.map { tool -> tool.schemaLine } })
+                    .map(AgentPrompt::toolName).toSet()
+                val enabledConnectors = eligibleConnectors.map { server ->
+                    server.copy(tools = server.tools.filter { it.toolName in offered })
+                }
 
                 var systemPrompt = when {
                     updatedTask.repositoryName != null -> AgentPrompt.director(
@@ -517,12 +534,12 @@ class KeelController(
                         webSearch = _state.value.hasBraveKey,
                         connectors = enabledConnectors,
                         github = _state.value.hasGitHubToken,
-                        memory = allowsMemory && prefs.memoryEnabled,
+                        memory = isPlainChat && prefs.memoryEnabled,
                         recall = "search" in modelState.installedIds
                     )
                 }
                 systemPrompt = CustomInstructions.apply(systemPrompt, prefs.customInstructions)
-                if (allowsMemory) {
+                if (isPlainChat) {
                     systemPrompt = UserMemory.apply(systemPrompt, prefs.memoryFacts, prefs.memoryEnabled)
                 }
 
@@ -558,7 +575,7 @@ class KeelController(
                     },
                     onAskMemoryApproval = { fact ->
                         val currentPrefs = _state.value.preferences
-                        allowsMemory && currentPrefs.memoryEnabled &&
+                        isPlainChat && currentPrefs.memoryEnabled &&
                             currentPrefs.memoryFacts.size < UserMemory.MAX_FACTS &&
                             currentPrefs.memoryFacts.none { it.text.equals(fact, ignoreCase = true) } &&
                             askApproval(PendingApproval.RememberFact(UUID.randomUUID().toString(), fact)) &&
@@ -567,7 +584,8 @@ class KeelController(
                     onRecall = { query ->
                         recallStore?.searchByMeaning(query, updatedTask.id, updatedTask.projectId)
                             ?: "Search by meaning is not installed."
-                    }
+                    },
+                    onCallMcpTool = { name, args -> callConnector(enabledConnectors, name, args, cancellation) }
                 )
 
                 val projectorPath = selected.visionFile?.let { modelLibrary.assetFile(it).absolutePath }
@@ -643,16 +661,19 @@ class KeelController(
     fun stopGeneration() {
         activeCancellation?.cancel()
         if (engine is AndroidLocalInference) engine.cancelActive()
-        approvalDeferred?.complete(false)
+        val deferred = approvalDeferred
         approvalDeferred = null
         onInferenceForegroundStatus?.invoke("", "", false)
         _state.update { it.copy(pendingApproval = null) }
+        deferred?.complete(false)
     }
 
-    fun resolvePendingApproval(approved: Boolean) {
-        approvalDeferred?.complete(approved)
+    fun resolvePendingApproval(id: String, approved: Boolean) {
+        if (_state.value.pendingApproval?.id != id) return
+        val deferred = approvalDeferred
         approvalDeferred = null
         _state.update { it.copy(pendingApproval = null) }
+        deferred?.complete(approved)
     }
 
     private suspend fun askApproval(request: PendingApproval): Boolean {
@@ -662,8 +683,10 @@ class KeelController(
         return try {
             deferred.await()
         } finally {
-            if (approvalDeferred === deferred) approvalDeferred = null
-            _state.update { it.copy(pendingApproval = null) }
+            if (approvalDeferred === deferred) {
+                approvalDeferred = null
+                _state.update { it.copy(pendingApproval = null) }
+            }
         }
     }
 
@@ -887,10 +910,145 @@ class KeelController(
         savePreferences(_state.value.preferences.copy(memoryFacts = emptyList()))
     }
 
-    fun toggleConnector(serverId: String) {
-        val cur = _state.value.preferences.enabledConnectorIds
-        val nextSet = if (serverId in cur) cur - serverId else cur + serverId
-        savePreferences(_state.value.preferences.copy(enabledConnectorIds = nextSet))
+    fun addConnector(name: String, endpoint: String): String? {
+        val cleanName = name.trim().take(60)
+        val url = McpHttpClient.publicEndpoint(endpoint) ?: return "Enter a public HTTPS endpoint without credentials or a query."
+        if (cleanName.isEmpty()) return "Enter a connector name."
+        val state = _state.value
+        if (state.connectors.any { it.endpointUrl == url }) return "This endpoint is already listed."
+        if (state.preferences.customConnectors.size >= 12) return "Remove a custom connector before adding another."
+        val id = "custom" + UUID.randomUUID().toString().replace("-", "")
+        savePreferences(
+            state.preferences.copy(
+                customConnectors = state.preferences.customConnectors + McpServerConfig(id, cleanName, url, requiresAuth = false)
+            )
+        )
+        return null
+    }
+
+    fun removeConnector(id: String) {
+        val prefs = _state.value.preferences
+        if (prefs.customConnectors.none { it.id == id } || id in _state.value.mcpLoading) return
+        credentials.remove(AndroidKeystoreCredentialStore.mcpTokenKey(id))
+        _state.update { it.copy(mcpAuthenticated = it.mcpAuthenticated - id) }
+        savePreferences(prefs.copy(
+            customConnectors = prefs.customConnectors.filterNot { it.id == id },
+            enabledConnectorIds = prefs.enabledConnectorIds - id,
+            discoveredMcpTools = prefs.discoveredMcpTools - id,
+            disabledMcpTools = prefs.disabledMcpTools.filterNot { it.startsWith("mcp_${id}_") }.toSet()
+        ))
+    }
+
+    fun saveConnectorToken(id: String, raw: String) {
+        if (id in _state.value.mcpLoading || _state.value.connectors.none { it.id == id }) return
+        val token = raw.trim()
+        if (token.isNotEmpty() && !McpHttpClient.isBearerToken(token)) {
+            connectorStatus(id, "Enter a bearer token without spaces or line breaks.")
+            return
+        }
+        try {
+            val key = AndroidKeystoreCredentialStore.mcpTokenKey(id)
+            credentials.put(key, token)
+            _state.update {
+                it.copy(mcpAuthenticated = if (credentials.has(key)) it.mcpAuthenticated + id else it.mcpAuthenticated - id)
+            }
+            val prefs = _state.value.preferences
+            savePreferences(prefs.copy(
+                enabledConnectorIds = prefs.enabledConnectorIds - id,
+                discoveredMcpTools = prefs.discoveredMcpTools - id
+            ))
+            connectorStatus(id, if (token.isEmpty()) "Token removed." else "Token saved. Turn on the connector to find its tools.")
+        } catch (_: Exception) {
+            connectorStatus(id, "Could not save the token in Android Keystore.")
+        }
+    }
+
+    fun toggleConnector(id: String) {
+        val state = _state.value
+        if (id in state.mcpLoading) return
+        val prefs = state.preferences
+        if (id in prefs.enabledConnectorIds) {
+            savePreferences(prefs.copy(enabledConnectorIds = prefs.enabledConnectorIds - id))
+            connectorStatus(id, null)
+        } else {
+            refreshConnector(id)
+        }
+    }
+
+    fun refreshConnector(id: String) {
+        val state = _state.value
+        val server = state.connectors.firstOrNull { it.id == id } ?: return
+        if (id in state.mcpLoading) return
+        val token = credentials.get(AndroidKeystoreCredentialStore.mcpTokenKey(id))
+        if (server.requiresAuth && token.isNullOrBlank()) {
+            connectorStatus(id, "Add this service's bearer token to connect.")
+            return
+        }
+        _state.update { it.copy(mcpLoading = it.mcpLoading + id, mcpStatus = it.mcpStatus - id) }
+        scope.launch {
+            try {
+                val tools = mcpClient.discover(server, token)
+                val latest = _state.value.preferences
+                savePreferences(latest.copy(
+                    enabledConnectorIds = latest.enabledConnectorIds + id,
+                    discoveredMcpTools = latest.discoveredMcpTools + (id to tools)
+                ))
+                if (tools.isEmpty()) connectorStatus(id, "This service did not list any tools Keel can call.")
+            } catch (e: Exception) {
+                connectorStatus(id, e.message ?: "Could not load tools.")
+            } finally {
+                _state.update { it.copy(mcpLoading = it.mcpLoading - id) }
+            }
+        }
+    }
+
+    fun toggleConnectorTool(name: String) {
+        if (_state.value.connectors.none { server -> server.tools.any { it.toolName == name } }) return
+        val prefs = _state.value.preferences
+        val disabled = prefs.disabledMcpTools
+        savePreferences(prefs.copy(disabledMcpTools = if (name in disabled) disabled - name else disabled + name))
+    }
+
+    private fun authenticatedConnectors(prefs: UserPreferences): Set<String> =
+        taskStore.allConnectors(prefs).mapNotNull { server ->
+            server.id.takeIf { credentials.has(AndroidKeystoreCredentialStore.mcpTokenKey(it)) }
+        }.toSet()
+
+    private fun connectorStatus(id: String, message: String?) {
+        _state.update { it.copy(mcpStatus = if (message == null) it.mcpStatus - id else it.mcpStatus + (id to message)) }
+    }
+
+    private suspend fun callConnector(
+        offered: List<McpServerConfig>,
+        name: String,
+        argumentValues: Map<String, String>,
+        cancellation: InferenceCancellation
+    ): String {
+        val server = offered.firstOrNull { entry -> entry.tools.any { it.toolName == name } }
+            ?: error("That connector tool is unavailable in this chat.")
+        val tool = server.tools.first { it.toolName == name }
+        fun isEnabled(): Boolean {
+            val state = _state.value
+            return !cancellation.isCancelled && server.id !in state.mcpLoading &&
+                name !in state.preferences.disabledMcpTools &&
+                state.connectors.any { current ->
+                    current.id == server.id && current.enabled && current.endpointUrl == server.endpointUrl && tool in current.tools
+                }
+        }
+        check(isEnabled()) { "That connector tool is no longer available." }
+        val tokenKey = AndroidKeystoreCredentialStore.mcpTokenKey(server.id)
+        val token = credentials.get(tokenKey)
+        val arguments = McpProtocol.arguments(tool, argumentValues)
+        val approved = askApproval(PendingApproval.McpWriteCall(
+            id = UUID.randomUUID().toString(),
+            toolName = tool.remoteName,
+            connector = server.name,
+            endpoint = server.endpointUrl,
+            arguments = arguments.toString()
+        ))
+        if (!approved) return "Connector call declined. No request was sent."
+        check(isEnabled() && token == credentials.get(tokenKey)) { "The connector changed before the request was sent." }
+        return mcpClient.call(server, token, tool, arguments)
     }
 
     fun saveGitHubToken(token: String) {

@@ -7,8 +7,6 @@ import com.keelmobile.harness.WebSearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -35,7 +33,8 @@ class AndroidToolHost(
     private val onAskWebSearchApproval: suspend (query: String) -> Boolean,
     private val onAskMemoryApproval: suspend (fact: String) -> Boolean,
     private val onRecall: (suspend (query: String) -> String)? = null,
-    private val httpClient: OkHttpClient = defaultClient()
+    private val httpClient: OkHttpClient = defaultClient(),
+    private val onCallMcpTool: (suspend (String, Map<String, String>) -> String)? = null
 ) : ToolHost {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -188,39 +187,7 @@ class AndroidToolHost(
         onRecall?.invoke(query) ?: super.recall(query)
 
     override suspend fun callMcpTool(name: String, arguments: Map<String, String>): String =
-        withContext(Dispatchers.IO) {
-            val parts = name.removePrefix("mcp_").split('_', limit = 2)
-            if (parts.size < 2) throw IllegalArgumentException("Malformed MCP tool name: $name")
-            val serverId = parts[0]
-            val remoteTool = parts[1]
-            val server = com.keelmobile.harness.McpConnector.builtinCatalog.firstOrNull { it.id == serverId }
-                ?: throw IllegalStateException("Unknown MCP connector: $serverId")
-            val argJson = JsonObject(arguments.mapValues { JsonPrimitive(it.value) })
-            val payload = JsonObject(
-                mapOf(
-                    "jsonrpc" to JsonPrimitive("2.0"),
-                    "id" to JsonPrimitive(1),
-                    "method" to JsonPrimitive("tools/call"),
-                    "params" to JsonObject(
-                        mapOf(
-                            "name" to JsonPrimitive(remoteTool),
-                            "arguments" to argJson
-                        )
-                    )
-                )
-            ).toString()
-            val reqBuilder = Request.Builder()
-                .url(server.endpointUrl)
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .header("Accept", "application/json")
-            credentials.get(AndroidKeystoreCredentialStore.mcpTokenKey(serverId))?.let { token ->
-                reqBuilder.header("Authorization", "Bearer $token")
-            }
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("MCP server ${server.name} returned HTTP ${resp.code}.")
-                resp.body?.string()?.take(8_000) ?: "(empty response)"
-            }
-        }
+        onCallMcpTool?.invoke(name, arguments) ?: super.callMcpTool(name, arguments)
 
     companion object {
         private const val MAX_HTML_BYTES = 512L * 1024L

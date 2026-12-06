@@ -7,6 +7,7 @@ import com.keelmobile.harness.CustomInstructions
 import com.keelmobile.harness.MemoryFact
 import com.keelmobile.harness.McpConnector
 import com.keelmobile.harness.McpServerConfig
+import com.keelmobile.harness.McpToolDef
 import com.keelmobile.harness.ProposedEdit
 import com.keelmobile.harness.TaskWorkspace
 import com.keelmobile.harness.UserMemory
@@ -59,7 +60,9 @@ data class UserPreferences(
     val memoryFacts: List<MemoryFact> = emptyList(),
     val enabledConnectorIds: Set<String> = emptySet(),
     val customConnectors: List<McpServerConfig> = emptyList(),
-    val useVulkanGpu: Boolean = true
+    val useVulkanGpu: Boolean = true,
+    val discoveredMcpTools: Map<String, List<McpToolDef>> = emptyMap(),
+    val disabledMcpTools: Set<String> = emptySet()
 )
 
 /**
@@ -131,7 +134,7 @@ class TaskStore(private val rootDir: File) {
 
     fun allConnectors(prefs: UserPreferences): List<McpServerConfig> =
         (McpConnector.builtinCatalog + prefs.customConnectors).map { srv ->
-            srv.copy(enabled = srv.id in prefs.enabledConnectorIds)
+            srv.copy(enabled = srv.id in prefs.enabledConnectorIds, tools = prefs.discoveredMcpTools[srv.id].orEmpty())
         }
 
     fun buildLibraryIndex(tasks: List<SavedTask>): List<LibraryItem> =

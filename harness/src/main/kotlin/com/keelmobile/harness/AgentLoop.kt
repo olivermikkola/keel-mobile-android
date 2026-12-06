@@ -66,7 +66,9 @@ sealed class PendingApproval {
     data class McpWriteCall(
         override val id: String,
         val toolName: String,
-        val arguments: Map<String, String>
+        val connector: String,
+        val endpoint: String,
+        val arguments: String
     ) : PendingApproval()
 }
 
