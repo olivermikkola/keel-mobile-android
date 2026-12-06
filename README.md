@@ -116,7 +116,9 @@ One engine, focused surfaces:
 | --- | --- |
 | [Keel Code](https://github.com/olivermikkola/keel-code) | CLI + TUI coding agent for small local models |
 | [Keel Desktop](https://github.com/olivermikkola/keel-desktop) | Everyday local-AI app for macOS, Linux, and Windows |
+| [Keel Mobile (iOS)](https://moesystems.com/keel/mobile/) | Standalone on-device iPhone & iPad agent (TestFlight beta) |
 | **Keel Mobile (Android)** (this repo) | Standalone Android-native on-device agent via `llama.cpp` JNI + Vulkan |
+| [Keel Web](https://moesystems.com/keel/web/) | Browser-local WebGPU AI agent — runs in your browser with no install |
 | [Keel Console](https://github.com/olivermikkola/keel-xbox) | Living-room app for Xbox / TV |
 | [Keel Arena](https://github.com/olivermikkola/keel-arena) | Public benchmarks and scorecards |
 
