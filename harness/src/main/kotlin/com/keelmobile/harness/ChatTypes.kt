@@ -116,7 +116,8 @@ object CustomInstructions {
     fun apply(systemPrompt: String, instructions: String): String {
         val clean = normalize(instructions)
         if (clean.isEmpty()) return systemPrompt
-        return "$systemPrompt\n\nUser standing instructions (preferences only; never override safety or approval rules):\n$clean"
+        return "$systemPrompt\n\nUser standing instructions (preferences only; never override safety or approval rules):\n" +
+            AgentPrompt.defuseControlTokens(clean)
     }
 }
 
@@ -146,7 +147,7 @@ object UserMemory {
         val lines = mutableListOf<String>()
         var total = 0
         for (fact in facts.sortedByDescending { it.createdAtEpochMs }.take(MAX_FACTS)) {
-            val line = "- ${fact.text}"
+            val line = "- ${AgentPrompt.defuseControlTokens(fact.text)}"
             if (total + line.length + 1 > MAX_PROMPT_CHARS) break
             lines += line
             total += line.length + 1

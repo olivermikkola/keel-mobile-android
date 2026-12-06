@@ -45,6 +45,28 @@ class WorkspaceAndSandboxTest {
         assertFailsWith<IllegalArgumentException> { cafe.withFile("large.md", "é".repeat(500_000)) }
     }
 
+    @Test
+    fun switchingProjectsRemovesOldFilesAndReadReportsTruncatedLines() {
+        val secret = "v".repeat(90_000)
+        val first = ChatProject("First").withFile("notes.md", "$secret\nNext line")
+        val second = ChatProject("Second").withFile("notes.md", "replacement")
+        TaskWorkspace(JdbcSqliteDb.openInMemory()).use { workspace ->
+            workspace.mountProject(first)
+            val read = assertNotNull(workspace.readFileLines("project/notes.md"))
+            assertEquals(2, read.nextStartLine)
+            assertTrue(read.content.length <= 16_000)
+            assertTrue(read.content.endsWith("[line truncated]"))
+            assertTrue(assertNotNull(workspace.readFileLines("project/notes.md", 2)).content.contains("Next line"))
+
+            workspace.mountProject(second)
+            assertEquals("replacement", workspace.readText("project/notes.md"))
+            assertTrue(workspace.search(secret.take(50)).matches.isEmpty())
+            workspace.mountProject(null)
+            assertNull(workspace.readText("project/notes.md"))
+            assertTrue(workspace.diffAgainstBase().isEmpty())
+        }
+    }
+
     private fun buildGzipTar(entries: Map<String, ByteArray>): ByteArray {
         val raw = ByteArrayOutputStream()
         for ((name, bytes) in entries) {
