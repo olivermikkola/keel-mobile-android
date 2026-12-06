@@ -91,7 +91,8 @@ data class McpToolDef(
     val remoteName: String,
     val description: String,
     val readOnly: Boolean,
-    val schemaLine: String
+    val schemaLine: String,
+    val parameters: List<McpParameter> = emptyList()
 )
 
 @Serializable

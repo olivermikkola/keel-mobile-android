@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -133,7 +135,7 @@ fun ChatScreen(
     onApplyProposal: (String) -> Unit,
     onDiscardProposal: (String) -> Unit,
     onPreviewProposal: (ProposedEdit) -> Unit,
-    onResolveApproval: (Boolean) -> Unit,
+    onResolveApproval: (String, Boolean) -> Unit,
     onDismissBanner: () -> Unit
 ) {
     val colors = LocalKeelColors.current
@@ -145,9 +147,12 @@ fun ChatScreen(
     val selectedModel = state.modelState.selectedModel
     val modelInstalled = selectedModel.id in state.modelState.installedIds
 
-    LaunchedEffect(task.messages.size, state.streamingReply.length, task.pendingProposals.size) {
+    LaunchedEffect(task.messages.size, state.streamingReply.length, task.pendingProposals.size, state.pendingApproval?.id) {
         val count = task.messages.size + (if (state.isGenerating) 1 else 0) + task.pendingProposals.size
-        if (count > 0) {
+        if (state.pendingApproval != null) {
+            val lastIndex = listState.layoutInfo.totalItemsCount - 1
+            if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
+        } else if (count > 0) {
             listState.animateScrollToItem(maxOf(0, count - 1))
         }
     }
@@ -342,8 +347,8 @@ fun ChatScreen(
                     item(key = "approval_${approval.id}") {
                         ApprovalPromptCard(
                             approval = approval,
-                            onApprove = { onResolveApproval(true) },
-                            onDeny = { onResolveApproval(false) }
+                            onApprove = { onResolveApproval(approval.id, true) },
+                            onDeny = { onResolveApproval(approval.id, false) }
                         )
                     }
                 }
@@ -918,7 +923,11 @@ private fun ApprovalPromptCard(
     val (title, detail, confirmLabel) = when (approval) {
         is PendingApproval.WebSearchQuery -> Triple("Approve web search?", "Query: \"${approval.query}\"", "Allow search")
         is PendingApproval.RememberFact -> Triple("Save to memory?", approval.fact, "Remember")
-        is PendingApproval.McpWriteCall -> Triple("Run connected tool?", "${approval.toolName}: ${approval.arguments}", "Allow")
+        is PendingApproval.McpWriteCall -> Triple(
+            "Send to ${approval.connector}?",
+            "${approval.toolName}\n${approval.endpoint}\n\n${approval.arguments}",
+            "Allow once"
+        )
         is PendingApproval.FileChange -> Triple("Approve file change?", approval.edit.path, "Apply")
     }
     Surface(
@@ -929,7 +938,14 @@ private fun ApprovalPromptCard(
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = colors.detail, fontWeight = FontWeight.SemiBold)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textPrimary,
+                modifier = if (approval is PendingApproval.McpWriteCall) {
+                    Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()).testTag("connector_arguments")
+                } else Modifier
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onApprove, colors = ButtonDefaults.buttonColors(containerColor = colors.accent)) {
                     Text(confirmLabel, color = colors.background)
