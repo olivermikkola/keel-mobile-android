@@ -273,7 +273,13 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
         for (lineNum in start..min(total, start + maxCount - 1)) {
             val formatted = "$lineNum: ${lines[lineNum - 1]}\n"
             if (sb.isNotEmpty() && sb.length + formatted.length > maxChars) break
-            sb.append(formatted.take((maxChars - sb.length).coerceAtLeast(0)))
+            if (formatted.length > maxChars) {
+                val marker = "… [line truncated]"
+                val room = (maxChars - marker.length).coerceAtLeast(0)
+                sb.append(formatted.take(room)).append(marker.take(maxChars.coerceAtLeast(0)))
+            } else {
+                sb.append(formatted)
+            }
             end = lineNum
         }
         val next = if (end < total) end + 1 else null

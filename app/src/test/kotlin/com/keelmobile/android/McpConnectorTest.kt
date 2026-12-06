@@ -61,7 +61,9 @@ class McpConnectorTest {
             store.savePreferences(UserPreferences(customConnectors = listOf(connector)))
             val models = folder.newFolder("models")
             File(models, ModelCatalog.byId("4B")!!.fileName).writeText("registered fake model")
-            val scripts = ArrayDeque(listOf(call("Declined note"), call("Approved note"), "Finished."))
+            val scripts = ArrayDeque(listOf(
+                call("Declined note"), call("Approved note"), call("Disabled before approval"), "Finished."
+            ))
             val engine = object : LocalInferenceEngine {
                 override suspend fun generate(
                     request: LocalGenerationRequest,
@@ -113,6 +115,12 @@ class McpConnectorTest {
             composeRule.onNodeWithText("Approved note", substring = true).assertIsDisplayed()
             composeRule.onNodeWithText("Allow once").performClick()
 
+            waitUntil { (controller.state.value.pendingApproval as? PendingApproval.McpWriteCall)
+                ?.arguments?.contains("Disabled before approval") == true }
+            val alias = controller.state.value.connectors.single { it.id == connector.id }.tools.single().toolName
+            composeRule.runOnIdle { controller.toggleConnectorTool(alias) }
+            composeRule.onNodeWithText("Allow once").performClick()
+
             waitUntil { controller.state.value.activeTask.messages.any { it.text == "Finished." } }
             assertEquals(4, server.requestCount)
             assertNotNull(server.takeRequest(1, TimeUnit.SECONDS)).also { assertTrue(it.body.readUtf8().contains("server/discover")) }
@@ -120,6 +128,7 @@ class McpConnectorTest {
             assertTrue(call.contains("tools/call"))
             assertTrue(call.contains("\"noteTitle\":\"Approved note\""))
             assertFalse(call.contains("Declined note"))
+            assertFalse(call.contains("Disabled before approval"))
         }
     }
 
@@ -147,6 +156,18 @@ class McpConnectorTest {
         assertNull(McpHttpClient.publicEndpoint("https://127.0.0.1/mcp"))
         assertNull(McpHttpClient.publicEndpoint("https://notes.example.com/mcp?token=hidden"))
         assertNull(McpHttpClient.publicEndpoint("http://notes.example.com/mcp"))
+    }
+
+    @Test
+    fun malformedConnectorReplyDoesNotEchoTheCredentialInErrors() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("{invalid test-secret"))
+            val failure = runCatching { client(server).discover(connector, "test-secret") }.exceptionOrNull()
+            assertNotNull(failure)
+            assertFalse(failure.message.orEmpty().contains("test-secret"))
+            assertFalse(failure.message.orEmpty().contains("{invalid"))
+            assertEquals(1, server.requestCount)
+        }
     }
 
     private fun waitUntil(condition: () -> Boolean) = composeRule.waitUntil(5_000) {
