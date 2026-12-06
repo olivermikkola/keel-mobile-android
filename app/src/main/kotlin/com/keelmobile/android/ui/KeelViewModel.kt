@@ -25,6 +25,7 @@ import com.keelmobile.harness.AgentPrompt
 import com.keelmobile.harness.AgentStepEvent
 import com.keelmobile.harness.AppPreset
 import com.keelmobile.harness.ChatMode
+import com.keelmobile.harness.ChatProject
 import com.keelmobile.harness.CustomInstructions
 import com.keelmobile.harness.FileView
 import com.keelmobile.harness.GitHubPublishPlanner
@@ -56,6 +57,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.util.UUID
 
@@ -63,6 +65,7 @@ enum class KeelRoute {
     CHAT,
     MODELS,
     LIBRARY,
+    PROJECTS,
     SCHEDULED,
     CUSTOMIZE,
     CONNECTIONS,
@@ -92,6 +95,9 @@ data class KeelUiState(
     val activeTaskId: String = "",
     val modelState: ModelLibraryState = ModelLibraryState(),
     val preferences: UserPreferences = UserPreferences(),
+    val projects: List<ChatProject> = emptyList(),
+    val projectsAvailable: Boolean = true,
+    val openProjectId: String? = null,
     val connectors: List<McpServerConfig> = emptyList(),
     val libraryItems: List<LibraryItem> = emptyList(),
     val scheduledTasks: List<ScheduledTask> = emptyList(),
@@ -117,6 +123,9 @@ data class KeelUiState(
 ) {
     val activeTask: SavedTask
         get() = tasks.firstOrNull { it.id == activeTaskId } ?: SavedTask(id = activeTaskId)
+
+    val activeProject: ChatProject?
+        get() = projects.firstOrNull { it.id == activeTask.projectId }
 }
 
 class KeelController(
@@ -148,6 +157,7 @@ class KeelController(
     init {
         val loadedTasks = taskStore.loadTasks().ifEmpty { listOf(SavedTask()) }
         val prefs = taskStore.loadPreferences()
+        val loadedProjects = runCatching { taskStore.loadProjects() }
         if (engine is AndroidLocalInference) {
             engine.preferVulkanGpu = prefs.useVulkanGpu
         }
@@ -156,6 +166,8 @@ class KeelController(
             activeTaskId = loadedTasks.first().id,
             modelState = modelLibrary.state.value,
             preferences = prefs,
+            projects = loadedProjects.getOrDefault(emptyList()),
+            projectsAvailable = loadedProjects.isSuccess,
             connectors = taskStore.allConnectors(prefs),
             libraryItems = taskStore.buildLibraryIndex(loadedTasks),
             scheduledTasks = scheduledStore?.load().orEmpty(),
@@ -203,10 +215,12 @@ class KeelController(
         updateTask(task.copy(mode = mode))
     }
 
-    fun startNewChat(preset: AppPreset? = null) {
+    fun startNewChat(preset: AppPreset? = null, projectId: String? = null) {
+        if (projectId != null && _state.value.projects.none { it.id == projectId }) return
         stopGeneration()
         val existingEmpty = _state.value.tasks.firstOrNull {
-            it.messages.isEmpty() && it.appPreset == preset && it.repositoryName == null && it.localFolderUri == null
+            it.messages.isEmpty() && it.appPreset == preset && it.repositoryName == null &&
+                it.localFolderUri == null && it.projectId == projectId
         }
         if (existingEmpty != null) {
             _state.update { it.copy(activeTaskId = existingEmpty.id, route = KeelRoute.CHAT, pendingPhotos = emptyList()) }
@@ -215,11 +229,97 @@ class KeelController(
         val fresh = SavedTask(
             title = preset?.title ?: "New chat",
             mode = if (preset != null) ChatMode.WORK else _state.value.activeTask.mode,
-            appPreset = preset
+            appPreset = preset,
+            projectId = projectId
         )
         val updated = (listOf(fresh) + _state.value.tasks).take(TaskStore.MAX_TASKS)
         persistTasks(updated, fresh.id)
         _state.update { it.copy(route = KeelRoute.CHAT, pendingPhotos = emptyList()) }
+    }
+
+    fun openProjects(projectId: String? = null) {
+        _state.update { it.copy(route = KeelRoute.PROJECTS, openProjectId = projectId, bannerMessage = null) }
+    }
+
+    fun createProject(name: String) = changeProjects { projects ->
+        require(projects.size < ChatProject.MAX_PROJECTS) { "You can have up to ${ChatProject.MAX_PROJECTS} projects." }
+        val project = ChatProject(name = ChatProject.cleanName(name))
+        val updated = listOf(project) + projects
+        taskStore.saveProjects(updated)
+        _state.update { it.copy(projects = updated, openProjectId = project.id) }
+    }
+
+    fun saveProject(id: String, name: String, instructions: String) = updateProject(id) {
+        it.copy(name = ChatProject.cleanName(name), instructions = CustomInstructions.normalize(instructions))
+    }
+
+    fun importProjectFile(id: String, openStream: () -> InputStream?, displayName: () -> String) {
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val bytes = requireNotNull(openStream()) { "Could not open this file." }.use { stream ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            require(output.size() + count <= ChatProject.MAX_FILE_BYTES) {
+                                "Project files can hold up to 1 MB of text together."
+                            }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    }
+                    val text = try {
+                        Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
+                    } catch (_: java.nio.charset.CharacterCodingException) {
+                        throw IllegalArgumentException("Choose a UTF-8 text file.")
+                    }
+                    displayName() to text
+                }
+            }
+            result.onSuccess { (name, text) -> updateProject(id) { it.withFile(name, text) } }
+                .onFailure { failure -> _state.update { it.copy(bannerMessage = failure.message ?: "Could not import file.") } }
+        }
+    }
+
+    fun removeProjectFile(id: String, name: String) = updateProject(id) { project ->
+        project.copy(files = project.files.filterNot { it.name == name })
+    }
+
+    fun deleteProject(id: String) = changeProjects { projects ->
+        val tasks = _state.value.tasks.map { if (it.projectId == id) it.copy(projectId = null) else it }
+        persistTasks(tasks, _state.value.activeTaskId)
+        val remaining = projects.filterNot { it.id == id }
+        taskStore.saveProjects(remaining)
+        _state.update { it.copy(projects = remaining, openProjectId = null) }
+    }
+
+    fun moveChatToProject(taskId: String, projectId: String?) {
+        if (_state.value.isGenerating) return
+        if (projectId != null && _state.value.projects.none { it.id == projectId }) return
+        updateTaskById(taskId) { task ->
+            if (task.localFolderUri != null || task.repositoryName != null || task.appPreset != null) task
+            else task.copy(projectId = projectId)
+        }
+    }
+
+    private fun updateProject(id: String, transform: (ChatProject) -> ChatProject) = changeProjects { projects ->
+        require(projects.any { it.id == id }) { "This project is no longer available." }
+        val updated = projects.map { if (it.id == id) transform(it) else it }
+        taskStore.saveProjects(updated)
+        _state.update { it.copy(projects = updated) }
+    }
+
+    private fun changeProjects(change: (List<ChatProject>) -> Unit) {
+        try {
+            check(_state.value.projectsAvailable) { "Keel could not open the saved projects." }
+            check(!_state.value.isGenerating) { "Stop or finish the current reply before changing projects." }
+            change(_state.value.projects)
+            _state.update { it.copy(bannerMessage = null) }
+        } catch (e: Exception) {
+            _state.update { it.copy(bannerMessage = e.message ?: "Could not save projects.") }
+        }
     }
 
     fun selectTask(taskId: String) {
@@ -258,7 +358,12 @@ class KeelController(
         val task = _state.value.activeTask
         val cleanPath = TaskWorkspace.normalizePath(name) ?: "attached.txt"
         val ws = workspaceFor(task.id)
-        ws.putTextFile(cleanPath, content)
+        try {
+            ws.putTextFile(cleanPath, content)
+        } catch (e: IllegalArgumentException) {
+            _state.update { it.copy(bannerMessage = e.message) }
+            return
+        }
         val nextApplied = (task.appliedFilePaths + cleanPath).distinct()
         val notice = SavedMessage(role = "system_notice", text = "Attached $cleanPath (${content.length} chars) to this chat's workspace.")
         updateTask(task.copy(messages = task.messages + notice, appliedFilePaths = nextApplied))
@@ -391,6 +496,8 @@ class KeelController(
                 val ws = workspaceFor(updatedTask.id)
                 val sql = sqlSandboxFor(updatedTask.id)
                 val prefs = _state.value.preferences
+                val allowsMemory = updatedTask.repositoryName == null &&
+                    updatedTask.localFolderUri == null && updatedTask.appPreset == null
                 val enabledConnectors = _state.value.connectors.filter { it.enabled }
 
                 var systemPrompt = when {
@@ -410,14 +517,17 @@ class KeelController(
                         webSearch = _state.value.hasBraveKey,
                         connectors = enabledConnectors,
                         github = _state.value.hasGitHubToken,
-                        memory = prefs.memoryEnabled,
+                        memory = allowsMemory && prefs.memoryEnabled,
                         recall = "search" in modelState.installedIds
                     )
                 }
                 systemPrompt = CustomInstructions.apply(systemPrompt, prefs.customInstructions)
-                if (updatedTask.repositoryName == null && updatedTask.appPreset == null) {
+                if (allowsMemory) {
                     systemPrompt = UserMemory.apply(systemPrompt, prefs.memoryFacts, prefs.memoryEnabled)
                 }
+
+                _state.value.projects.firstOrNull { it.id == updatedTask.projectId }
+                    ?.let { systemPrompt = it.applyToPrompt(systemPrompt) }
 
                 val history = updatedTask.messages.filter {
                     it.role == "user" || it.role == "assistant" ||
@@ -447,12 +557,15 @@ class KeelController(
                         askApproval(PendingApproval.WebSearchQuery(UUID.randomUUID().toString(), query))
                     },
                     onAskMemoryApproval = { fact ->
-                        val ok = askApproval(PendingApproval.RememberFact(UUID.randomUUID().toString(), fact))
-                        if (ok) addMemoryFact(fact)
-                        ok
+                        val currentPrefs = _state.value.preferences
+                        allowsMemory && currentPrefs.memoryEnabled &&
+                            currentPrefs.memoryFacts.size < UserMemory.MAX_FACTS &&
+                            currentPrefs.memoryFacts.none { it.text.equals(fact, ignoreCase = true) } &&
+                            askApproval(PendingApproval.RememberFact(UUID.randomUUID().toString(), fact)) &&
+                            _state.value.preferences.memoryEnabled && addMemoryFact(fact) == null
                     },
                     onRecall = { query ->
-                        recallStore?.searchByMeaning(query, updatedTask.id)
+                        recallStore?.searchByMeaning(query, updatedTask.id, updatedTask.projectId)
                             ?: "Search by meaning is not installed."
                     }
                 )
@@ -753,11 +866,14 @@ class KeelController(
         savePreferences(_state.value.preferences.copy(memoryEnabled = enabled))
     }
 
-    fun addMemoryFact(factText: String) {
-        val clean = UserMemory.normalizeFact(factText) ?: return
+    fun addMemoryFact(factText: String): String? {
+        val clean = UserMemory.normalizeFact(factText) ?: return "Enter a short fact to remember."
+        val prefs = _state.value.preferences
+        if (prefs.memoryFacts.size >= UserMemory.MAX_FACTS) return "Memory is full. Forget a fact to add another."
+        if (prefs.memoryFacts.any { it.text.equals(clean, ignoreCase = true) }) return "That fact is already saved."
         val fact = MemoryFact(UUID.randomUUID().toString(), clean, System.currentTimeMillis())
-        val next = _state.value.preferences.copy(memoryFacts = listOf(fact) + _state.value.preferences.memoryFacts)
-        savePreferences(next)
+        savePreferences(prefs.copy(memoryFacts = listOf(fact) + prefs.memoryFacts))
+        return null
     }
 
     fun forgetMemoryFact(id: String) {
@@ -837,8 +953,12 @@ class KeelController(
         _state.update { it.copy(bannerMessage = ThermalPolicy.userMessage(level)) }
     }
 
-    private fun workspaceFor(taskId: String): TaskWorkspace =
-        activeWorkspaces.getOrPut(taskId) { taskStore.openWorkspace(taskId) }
+    private fun workspaceFor(taskId: String): TaskWorkspace {
+        val state = _state.value
+        val projectId = state.tasks.firstOrNull { it.id == taskId }?.projectId
+        return activeWorkspaces.getOrPut(taskId) { taskStore.openWorkspace(taskId) }
+            .also { workspace -> workspace.mountProject(state.projects.firstOrNull { it.id == projectId }) }
+    }
 
     private fun sqlSandboxFor(taskId: String): SqlSandbox =
         activeSqlSandboxes.getOrPut(taskId) { SqlSandbox(AndroidSqliteDb.openInMemory()) }

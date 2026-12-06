@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,12 +43,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +66,7 @@ import com.keelmobile.android.ui.theme.KeelMark
 import com.keelmobile.android.ui.theme.KeelPalette
 import com.keelmobile.android.ui.theme.LocalKeelColors
 import com.keelmobile.harness.CustomInstructions
+import com.keelmobile.harness.UserMemory
 import com.keelmobile.harness.ScheduleInterval
 import com.keelmobile.harness.ScheduledTask
 import java.io.ByteArrayInputStream
@@ -153,15 +158,34 @@ fun CustomizeScreen(
     onBack: () -> Unit,
     onSaveInstructions: (String) -> Unit,
     onSetMemoryEnabled: (Boolean) -> Unit,
+    onAddMemoryFact: (String) -> String?,
     onForgetFact: (String) -> Unit,
     onClearAllMemory: () -> Unit
 ) {
     val colors = LocalKeelColors.current
-    var instructions by remember(state.preferences.customInstructions) {
+    var instructions by rememberSaveable(state.preferences.customInstructions) {
         mutableStateOf(state.preferences.customInstructions)
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(colors.background)) {
+    var memoryDraft by rememberSaveable { mutableStateOf("") }
+    var memoryError by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear all saved facts?") },
+            text = { Text("Keel will remove every saved fact from this device.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onClearAllMemory()
+                    confirmClear = false
+                }) { Text("Clear all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(colors.background).imePadding()) {
         TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background, titleContentColor = colors.textPrimary),
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary) } },
@@ -185,6 +209,7 @@ fun CustomizeScreen(
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = { onSaveInstructions(instructions) },
+                    enabled = instructions.trim() != state.preferences.customInstructions,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
                 ) {
                     Text("Save instructions", color = colors.background)
@@ -198,7 +223,12 @@ fun CustomizeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Memory in plain chats", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                        Text("Keel only saves facts when you tap Remember.", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                        Text(
+                            if (state.preferences.memoryEnabled) "Keel asks before saving a fact."
+                            else "Saved facts stay here while memory is paused.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted
+                        )
                     }
                     Switch(
                         checked = state.preferences.memoryEnabled,
@@ -207,11 +237,27 @@ fun CustomizeScreen(
                 }
             }
 
-            if (state.preferences.memoryFacts.isNotEmpty()) {
+            item {
+                OutlinedTextField(
+                    value = memoryDraft,
+                    onValueChange = { memoryDraft = it.take(UserMemory.MAX_FACT_CHARS); memoryError = null },
+                    label = { Text("Add a fact to remember") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(enabled = memoryDraft.isNotBlank(), onClick = {
+                    memoryError = onAddMemoryFact(memoryDraft)
+                    if (memoryError == null) memoryDraft = ""
+                }) { Text("Add fact") }
+                memoryError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            if (state.preferences.memoryFacts.isEmpty()) {
+                item { Text("No saved facts yet.", color = colors.textMuted) }
+            } else {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text("Saved facts (${state.preferences.memoryFacts.size})", style = MaterialTheme.typography.titleSmall, color = colors.textMuted, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = onClearAllMemory) { Text("Clear all") }
+                        OutlinedButton(onClick = { confirmClear = true }) { Text("Clear all") }
                     }
                 }
                 items(state.preferences.memoryFacts, key = { it.id }) { fact ->

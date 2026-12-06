@@ -2,6 +2,7 @@ package com.keelmobile.android.data
 
 import com.keelmobile.harness.AppPreset
 import com.keelmobile.harness.ChatMode
+import com.keelmobile.harness.ChatProject
 import com.keelmobile.harness.CustomInstructions
 import com.keelmobile.harness.MemoryFact
 import com.keelmobile.harness.McpConnector
@@ -38,7 +39,8 @@ data class SavedTask(
     val messages: List<SavedMessage> = emptyList(),
     val pendingProposals: List<ProposedEdit> = emptyList(),
     val appliedFilePaths: List<String> = emptyList(),
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val projectId: String? = null
 )
 
 @Serializable
@@ -67,6 +69,7 @@ data class UserPreferences(
 class TaskStore(private val rootDir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val tasksFile = File(rootDir, "tasks.json")
+    private val projectsFile = File(rootDir, "projects.json")
     private val prefsFile = File(rootDir, "preferences.json")
     private val workspacesDir = File(rootDir, "workspaces")
 
@@ -102,6 +105,13 @@ class TaskStore(private val rootDir: File) {
         File(workspacesDir, "$taskId.db-journal").delete()
         File(workspacesDir, "$taskId.db-wal").delete()
         File(workspacesDir, "$taskId.db-shm").delete()
+    }
+
+    fun loadProjects(): List<ChatProject> =
+        if (projectsFile.exists()) json.decodeFromString(projectsFile.readText()) else emptyList()
+
+    fun saveProjects(projects: List<ChatProject>) {
+        atomicWrite(projectsFile, json.encodeToString(projects))
     }
 
     fun loadPreferences(): UserPreferences {

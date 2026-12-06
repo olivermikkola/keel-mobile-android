@@ -29,6 +29,8 @@ fun KeelAppRoot(
     BackHandler(enabled = drawerState.isOpen || state.route != KeelRoute.CHAT) {
         if (drawerState.isOpen) {
             scope.launch { drawerState.close() }
+        } else if (state.route == KeelRoute.PROJECTS && state.openProjectId != null) {
+            controller.openProjects()
         } else {
             controller.navigate(KeelRoute.CHAT)
         }
@@ -55,7 +57,7 @@ fun KeelAppRoot(
                 onDeleteTask = { id -> controller.deleteTask(id) },
                 onRenameTask = { id, title -> controller.renameTask(id, title) },
                 onNavigate = { route ->
-                    controller.navigate(route)
+                    if (route == KeelRoute.PROJECTS) controller.openProjects() else controller.navigate(route)
                     scope.launch { drawerState.close() }
                 }
             )
@@ -66,7 +68,8 @@ fun KeelAppRoot(
                 state = state,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenModels = { controller.navigate(KeelRoute.MODELS) },
-                onNewChat = { controller.startNewChat(null) },
+                onNewChat = { controller.startNewChat(projectId = state.activeProject?.id) },
+                onOpenActiveProject = { controller.openProjects(state.activeProject?.id) },
                 onSelectMode = { controller.setMode(it) },
                 onSend = { controller.sendMessage(it) },
                 onStop = { controller.stopGeneration() },
@@ -99,6 +102,7 @@ fun KeelAppRoot(
                 onImportLocalFile = onImportModelClick,
                 onImportHfLink = { controller.importHuggingFaceLink(it) }
             )
+            KeelRoute.PROJECTS -> ProjectsScreen(state, controller)
             KeelRoute.LIBRARY -> LibraryScreen(
                 items = state.libraryItems,
                 onBack = { controller.navigate(KeelRoute.CHAT) },
@@ -117,6 +121,7 @@ fun KeelAppRoot(
                 onBack = { controller.navigate(KeelRoute.CHAT) },
                 onSaveInstructions = { controller.saveCustomInstructions(it) },
                 onSetMemoryEnabled = { controller.setMemoryEnabled(it) },
+                onAddMemoryFact = controller::addMemoryFact,
                 onForgetFact = { controller.forgetMemoryFact(it) },
                 onClearAllMemory = { controller.clearAllMemory() }
             )

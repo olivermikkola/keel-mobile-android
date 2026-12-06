@@ -13,6 +13,38 @@ import kotlin.test.assertTrue
 
 class WorkspaceAndSandboxTest {
 
+    @Test
+    fun projectFilesAreReadOnlyAndNeverBecomeWorkspaceChanges() {
+        val cafe = ChatProject("Café", "Answer in one line.")
+            .withFile("menu.csv", "item,price\ntea,3")
+        TaskWorkspace(JdbcSqliteDb.openInMemory()).use { workspace ->
+            workspace.putTextFile("project/private.md", "plain chat file")
+            workspace.putTextFile("draft.md", "draft")
+            workspace.mountProject(cafe)
+            assertEquals(listOf("menu.csv"), workspace.listFolder("project"))
+            assertEquals("item,price\ntea,3", workspace.readText("./project/menu.csv"))
+            assertEquals("project/menu.csv", workspace.search("tea,3").matches.single().path)
+            assertNull(workspace.readText("project/private.md"))
+            assertEquals(listOf("draft.md"), workspace.diffAgainstBase().map { it.path })
+            assertFailsWith<IllegalArgumentException> {
+                workspace.planEdit("1", EditOperation.CREATE, "project/new.md", newText = "text")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                workspace.applyProposal(ProposedEdit("2", EditOperation.RENAME, "draft.md", "/project/moved.md"))
+            }
+            assertFailsWith<IllegalArgumentException> { workspace.deleteFile("project\\menu.csv") }
+            assertFailsWith<IllegalArgumentException> { workspace.putTextFile("/project/menu.csv", "overwritten") }
+            workspace.mountProject(cafe.copy(files = emptyList()))
+            assertNull(workspace.readText("project/menu.csv"))
+            workspace.mountProject(null)
+            assertEquals("plain chat file", workspace.readText("project/private.md"))
+            assertEquals("draft", workspace.readText("draft.md"))
+        }
+        assertFailsWith<IllegalArgumentException> { cafe.withFile("./menu.csv", "duplicate") }
+        assertFailsWith<IllegalArgumentException> { cafe.withFile("../menu.csv", "traversal") }
+        assertFailsWith<IllegalArgumentException> { cafe.withFile("large.md", "é".repeat(500_000)) }
+    }
+
     private fun buildGzipTar(entries: Map<String, ByteArray>): ByteArray {
         val raw = ByteArrayOutputStream()
         for ((name, bytes) in entries) {
