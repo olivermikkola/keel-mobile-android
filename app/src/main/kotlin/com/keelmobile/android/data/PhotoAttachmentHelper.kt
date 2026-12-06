@@ -20,11 +20,16 @@ object PhotoAttachmentHelper {
     const val MAX_PHOTOS_PER_TURN = 3
 
     fun decodeToVisionImage(context: Context, uri: Uri): VisionImage? {
+        val scaled = decodeBitmap(context, uri, MAX_EDGE_PX) ?: return null
+        return toVisionImage(scaled).also { scaled.recycle() }
+    }
+
+    fun decodeBitmap(context: Context, uri: Uri, maxEdge: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, bounds)
         }
-        val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_EDGE_PX)
+        val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
 
         val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -43,14 +48,17 @@ object PhotoAttachmentHelper {
         val oriented = applyExifOrientation(rawBitmap, orientation)
         if (oriented !== rawBitmap) rawBitmap.recycle()
 
-        val scaled = scaleDownIfNeeded(oriented, MAX_EDGE_PX)
+        val scaled = scaleDownIfNeeded(oriented, maxEdge)
         if (scaled !== oriented) oriented.recycle()
 
+        return scaled
+    }
+
+    fun toVisionImage(scaled: Bitmap): VisionImage {
         val w = scaled.width
         val h = scaled.height
         val argb = IntArray(w * h)
         scaled.getPixels(argb, 0, w, 0, 0, w, h)
-        scaled.recycle()
 
         val rgb = ByteArray(w * h * 3)
         var dst = 0

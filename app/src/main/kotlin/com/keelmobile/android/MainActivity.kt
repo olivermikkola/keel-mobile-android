@@ -23,6 +23,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.keelmobile.android.data.AndroidKeystoreCredentialStore
+import com.keelmobile.android.data.CarouselGallery
 import com.keelmobile.android.data.InferenceForegroundService
 import com.keelmobile.android.data.LocalFolderBridge
 import com.keelmobile.android.data.ModelDownloadService
@@ -80,6 +81,7 @@ class KeelApplication : Application() {
             availableRamBytes = availRam,
             freeStorageBytes = freeStorage,
             scheduledStore = scheduledStore,
+            carouselGallery = CarouselGallery(File(filesDir, "carousels")),
             onSyncSchedule = { task -> scheduledStore.syncWithWorkManager(this, task) },
             onCancelSchedule = { id -> scheduledStore.cancelInWorkManager(this, id) },
             localFolderBridge = folderBridge,

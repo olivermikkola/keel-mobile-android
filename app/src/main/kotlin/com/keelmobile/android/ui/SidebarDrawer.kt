@@ -178,6 +178,12 @@ fun SidebarDrawerContent(
                 )
             }
 
+            item {
+                DrawerItem("Carousels", Icons.Default.FolderOpen, state.route == KeelRoute.CAROUSELS) {
+                    onNavigate(KeelRoute.CAROUSELS)
+                }
+            }
+
             item { SectionHeader("Workspace") }
             item {
                 DrawerItem("Projects", Icons.Default.FolderOpen, state.route == KeelRoute.PROJECTS) {
