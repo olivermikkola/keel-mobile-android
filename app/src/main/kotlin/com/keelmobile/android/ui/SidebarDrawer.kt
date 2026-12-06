@@ -180,6 +180,11 @@ fun SidebarDrawerContent(
 
             item { SectionHeader("Workspace") }
             item {
+                DrawerItem("Projects", Icons.Default.FolderOpen, state.route == KeelRoute.PROJECTS) {
+                    onNavigate(KeelRoute.PROJECTS)
+                }
+            }
+            item {
                 DrawerItem("Library (${state.libraryItems.size})", Icons.Default.Folder, state.route == KeelRoute.LIBRARY) {
                     onNavigate(KeelRoute.LIBRARY)
                 }

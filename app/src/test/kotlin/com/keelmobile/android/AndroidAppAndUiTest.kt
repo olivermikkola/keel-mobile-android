@@ -29,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.assertEquals
@@ -51,6 +52,95 @@ class AndroidAppAndUiTest {
     @After
     fun tearDown() {
         tempDir.deleteRecursively()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun projectChatSharesInstructionsAndFilesAndHonorsPausedMemory() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val modelsDir = File(tempDir, "models").apply { mkdirs() }
+        File(modelsDir, ModelCatalog.byId("4B")!!.fileName).writeText("fake-gguf-for-project-test")
+        val store = TaskStore(File(tempDir, "store"))
+        val prompts = mutableListOf<String>()
+        val replies = ArrayDeque(listOf(
+            "<tool_call><function=read_file><parameter=path>project/menu.csv</parameter></function></tool_call>",
+            "<tool_call><function=create_file><parameter=path>project/new.md</parameter><parameter=new_text>change</parameter></function></tool_call>",
+            "<tool_call><function=remember><parameter=fact>The user likes tea.</parameter></function></tool_call>",
+            "Tea costs 3."
+        ))
+        val engine = object : LocalInferenceEngine {
+            override suspend fun generate(
+                request: LocalGenerationRequest,
+                cancellation: InferenceCancellation,
+                onToken: (String) -> Unit
+            ): InferenceTelemetry {
+                prompts.add(request.prompt)
+                onToken(replies.removeFirst())
+                return InferenceTelemetry(80, 0, 18, 5, 10, "robolectric-fake")
+            }
+        }
+        val controller = KeelController(
+            taskStore = store,
+            modelLibrary = ModelLibraryManager(modelsDir),
+            credentials = AndroidKeystoreCredentialStore(ctx),
+            engine = engine,
+            totalRamBytes = 8L * 1024 * 1024 * 1024
+        )
+        controller.openProjects()
+        controller.setMemoryEnabled(false)
+
+        composeRule.setContent {
+            KeelTheme(darkTheme = true) {
+                KeelAppRoot(
+                    controller = controller,
+                    onAttachFileClick = {},
+                    onImportModelClick = {},
+                    onDictateClick = {},
+                    onSpeakText = {},
+                    onSharePreview = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("New project").performClick()
+        composeRule.onNodeWithText("Project name").performTextInput("Café")
+        composeRule.onNodeWithText("Create project").performClick()
+        composeRule.onNodeWithText("Shared instructions").performTextInput("Answer in one line.")
+        composeRule.onNodeWithText("Save project details").performClick()
+        val project = store.loadProjects().single()
+        assertEquals("Café", project.name)
+        assertEquals("Answer in one line.", project.instructions)
+        composeRule.runOnIdle {
+            controller.importProjectFile(project.id, { "item,price\ntea,3".byteInputStream() }) { "menu.csv" }
+        }
+        composeRule.waitUntil(5_000) {
+            composeRule.waitForIdle()
+            check(controller.state.value.bannerMessage == null) { controller.state.value.bannerMessage.orEmpty() }
+            controller.state.value.projects.single().files.isNotEmpty()
+        }
+        composeRule.onNodeWithText("menu.csv").assertIsDisplayed()
+
+        composeRule.onNodeWithText("New project chat").performClick()
+        composeRule.onNodeWithText("Café").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer_input").performTextInput("How much is tea?")
+        composeRule.onNodeWithTag("send_button")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitUntil(5_000) {
+            composeRule.waitForIdle()
+            controller.state.value.activeTask.messages.any { it.text == "Tea costs 3." }
+        }
+        assertTrue(prompts.first().contains("Answer in one line."))
+        assertTrue(prompts.any { it.contains("tea,3") })
+        assertTrue(prompts.any { it.contains("project/new.md is read-only") })
+        assertTrue(controller.state.value.activeTask.pendingProposals.isEmpty())
+        assertTrue(controller.state.value.preferences.memoryFacts.isEmpty())
+        assertEquals(project.id, store.loadTasks().first().projectId)
+        assertEquals("menu.csv", store.loadProjects().single().files.single().name)
+        composeRule.runOnIdle { controller.navigate(KeelRoute.CUSTOMIZE) }
+        composeRule.onNodeWithText("Add a fact to remember").performTextInput("Prefer metric units.")
+        composeRule.onNodeWithText("Add fact").performClick()
+        composeRule.onNodeWithText("Prefer metric units.").assertIsDisplayed()
+        assertEquals("Prefer metric units.", store.loadPreferences().memoryFacts.single().text)
     }
 
     @Test

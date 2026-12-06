@@ -116,6 +116,7 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onOpenModels: () -> Unit,
     onNewChat: () -> Unit,
+    onOpenActiveProject: () -> Unit = {},
     onSelectMode: (ChatMode) -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
@@ -137,7 +138,7 @@ fun ChatScreen(
 ) {
     val colors = LocalKeelColors.current
     val task = state.activeTask
-    var composerText by remember { mutableStateOf("") }
+    var composerText by remember(task.id) { mutableStateOf("") }
     var plusMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -242,6 +243,12 @@ fun ChatScreen(
                 }
             }
         )
+
+        state.activeProject?.let { project ->
+            TextButton(onClick = onOpenActiveProject, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
 
         state.bannerMessage?.let { msg ->
             Surface(

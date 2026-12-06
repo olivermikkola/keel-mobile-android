@@ -82,6 +82,19 @@ data class ReadFileResult(
  * and case-sensitive names stay distinct.
  */
 class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
+    private var project: ChatProject? = null
+
+    fun mountProject(project: ChatProject?) {
+        this.project = project
+    }
+
+    private fun isProjectPath(path: String): Boolean =
+        project != null && (path == ChatProject.FOLDER || path.startsWith("${ChatProject.FOLDER}/"))
+
+    private fun checkWritable(path: String) {
+        require(!isProjectPath(path)) { "$path is read-only in project chats." }
+    }
+
     init {
         db.exec(
             """
@@ -120,6 +133,7 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
 
     fun putTextFile(path: String, text: String) {
         val clean = normalizePath(path) ?: throw IllegalArgumentException("Invalid workspace path: $path")
+        checkWritable(clean)
         val bytes = text.toByteArray(Charsets.UTF_8)
         db.exec(
             "INSERT OR REPLACE INTO overlay_files(path, deleted, content, is_binary) VALUES (?, 0, ?, 0)",
@@ -129,6 +143,7 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
 
     fun deleteFile(path: String) {
         val clean = normalizePath(path) ?: throw IllegalArgumentException("Invalid workspace path: $path")
+        checkWritable(clean)
         db.exec(
             "INSERT OR REPLACE INTO overlay_files(path, deleted, content, is_binary) VALUES (?, 1, NULL, 0)",
             listOf(clean)
@@ -199,11 +214,17 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
             val deleted = (row[1] as? Number)?.toInt() == 1
             if (deleted) base.remove(path) else base.add(path)
         }
+        base.removeAll(::isProjectPath)
+        project?.files?.forEach { base.add(it.path) }
         return base.sorted()
     }
 
     fun readEntry(path: String): FileEntry? {
         val clean = normalizePath(path) ?: return null
+        if (isProjectPath(clean)) {
+            return project?.files?.firstOrNull { it.path == clean }
+                ?.let { FileEntry(clean, it.text.toByteArray(), false) }
+        }
         val ov = db.query("SELECT deleted, content, is_binary FROM overlay_files WHERE path = ?", listOf(clean)).rows.firstOrNull()
         if (ov != null) {
             val deleted = (ov[0] as? Number)?.toInt() == 1
@@ -252,7 +273,7 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
         for (lineNum in start..min(total, start + maxCount - 1)) {
             val formatted = "$lineNum: ${lines[lineNum - 1]}\n"
             if (sb.isNotEmpty() && sb.length + formatted.length > maxChars) break
-            sb.append(formatted)
+            sb.append(formatted.take((maxChars - sb.length).coerceAtLeast(0)))
             end = lineNum
         }
         val next = if (end < total) end + 1 else null
@@ -367,6 +388,7 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
         destinationPath: String? = null
     ): ProposedEdit {
         val clean = normalizePath(path) ?: throw IllegalArgumentException("Invalid path: $path")
+        checkWritable(clean)
         return when (operation) {
             EditOperation.REPLACE -> {
                 val entry = readEntry(clean) ?: throw IllegalArgumentException("File does not exist: $clean")
@@ -412,6 +434,7 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
             EditOperation.RENAME -> {
                 val dest = destinationPath?.let(::normalizePath)
                     ?: throw IllegalArgumentException("Invalid destination_path")
+                checkWritable(dest)
                 val entry = readEntry(clean) ?: throw IllegalArgumentException("File does not exist: $clean")
                 if (readEntry(dest) != null) throw IllegalArgumentException("Destination already exists: $dest")
                 ProposedEdit(
@@ -431,6 +454,11 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
      * rejecting stale bases if the file changed in the meantime.
      */
     fun applyProposal(proposal: ProposedEdit) {
+        val path = requireNotNull(normalizePath(proposal.path)) { "Invalid source path" }
+        checkWritable(path)
+        val destination = proposal.destinationPath?.let {
+            requireNotNull(normalizePath(it)) { "Invalid destination path" }.also(::checkWritable)
+        }
         when (proposal.operation) {
             EditOperation.REPLACE -> {
                 val entry = readEntry(proposal.path) ?: throw IllegalStateException("File disappeared: ${proposal.path}")
@@ -459,7 +487,7 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
                 deleteFile(proposal.path)
             }
             EditOperation.RENAME -> {
-                val dest = proposal.destinationPath ?: throw IllegalStateException("Missing destination")
+                val dest = destination ?: throw IllegalStateException("Missing destination")
                 val entry = readEntry(proposal.path) ?: throw IllegalStateException("File disappeared: ${proposal.path}")
                 if (proposal.baseSha1 != null && !GitBlob.verify(entry.bytes, proposal.baseSha1)) {
                     throw IllegalStateException("Stale base: ${proposal.path} changed since proposal")
@@ -480,6 +508,7 @@ class TaskWorkspace(private val db: SqliteDb) : AutoCloseable {
         val changes = mutableListOf<WorkspaceChange>()
         for (row in overlayRows) {
             val path = row[0]?.toString() ?: continue
+            if (isProjectPath(path)) continue
             val deleted = (row[1] as? Number)?.toInt() == 1
             val bytes = row[2] as? ByteArray
             val isBinary = (row[3] as? Number)?.toInt() == 1

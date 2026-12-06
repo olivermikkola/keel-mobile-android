@@ -31,7 +31,7 @@ class RecallStore(
     private val json = Json { ignoreUnknownKeys = true }
     private val indexFile = File(storeDir, "recall-vectors.json")
 
-    suspend fun searchByMeaning(query: String, currentTaskId: String): String = withContext(Dispatchers.IO) {
+    suspend fun searchByMeaning(query: String, currentTaskId: String, projectId: String? = null): String = withContext(Dispatchers.IO) {
         val searchModel = ModelCatalog.search
         val modelFile = modelLibrary.modelFilePath(searchModel)
         if (!modelFile.exists() || !LlamaNative.isAvailable) {
@@ -39,7 +39,7 @@ class RecallStore(
         }
 
         val existing = loadIndex().associateBy { it.key }.toMutableMap()
-        val tasks = taskStore.loadTasks().filter { it.id != currentTaskId }
+        val tasks = taskStore.loadTasks().filter { it.id != currentTaskId && it.projectId == projectId }
 
         val candidates = mutableListOf<Triple<String, String, String>>() // key, source, text
         for (task in tasks) {
@@ -85,7 +85,9 @@ class RecallStore(
 
             val qVec = LlamaNative.nativeEmbed(handle, query)
                 ?: return@withContext "Could not embed query."
-            val passages = existing.values.map { Recall.Passage(it.source, it.text, it.vector.toFloatArray()) }
+            val passages = candidates.mapNotNull { (key, source, text) ->
+                existing[key]?.let { Recall.Passage(source, text, it.vector.toFloatArray()) }
+            }
             val top = Recall.rank(qVec, passages, Recall.MAX_RESULTS)
             if (top.isEmpty()) {
                 return@withContext "No relevant passages found in earlier chats or files."
