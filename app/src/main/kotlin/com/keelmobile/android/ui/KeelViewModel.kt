@@ -206,6 +206,10 @@ class KeelController(
         _state.update { it.copy(bannerMessage = null) }
     }
 
+    fun reportVoiceStatus(message: String?) {
+        _state.update { it.copy(bannerMessage = message) }
+    }
+
     fun toggleThinking() {
         _state.update { it.copy(thinkingEnabled = !it.thinkingEnabled) }
     }

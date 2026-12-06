@@ -13,20 +13,28 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.StatFs
 import android.provider.OpenableColumns
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import com.keelmobile.android.data.AndroidKeystoreCredentialStore
 import com.keelmobile.android.data.InferenceForegroundService
 import com.keelmobile.android.data.LocalFolderBridge
 import com.keelmobile.android.data.ModelDownloadService
 import com.keelmobile.android.data.ModelLibraryManager
+import com.keelmobile.android.data.OfflineVoice
 import com.keelmobile.android.data.PhotoAttachmentHelper
 import com.keelmobile.android.data.RecallStore
 import com.keelmobile.android.data.ScheduledTaskStore
@@ -35,12 +43,16 @@ import com.keelmobile.android.data.TaskStore
 import com.keelmobile.android.inference.AndroidLocalInference
 import com.keelmobile.android.ui.KeelAppRoot
 import com.keelmobile.android.ui.KeelController
+import com.keelmobile.android.ui.KeelRoute
+import com.keelmobile.android.ui.DictatedDraft
 import com.keelmobile.android.ui.PreviewPayload
 import com.keelmobile.android.ui.theme.KeelTheme
 import com.keelmobile.harness.AppPreset
 import com.keelmobile.harness.ThermalLevel
 import java.io.File
 import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.launch
 
 class KeelApplication : Application() {
     lateinit var controller: KeelController
@@ -118,6 +130,13 @@ class KeelApplication : Application() {
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsRequestId: String? = null
+    private var lastUtteranceId: String? = null
+    private var recognition: SpeechRecognizer? = null
+    private var listeningTaskId by mutableStateOf<String?>(null)
+    private var transcribing by mutableStateOf(false)
+    private var dictatedDraft by mutableStateOf<DictatedDraft?>(null)
+    private var pendingMicPermissionFor: String? = null
     private var pendingCameraUri: Uri? = null
 
     private val controller: KeelController
@@ -149,19 +168,15 @@ class MainActivity : ComponentActivity() {
         if (uri != null) handleImportModelUri(uri)
     }
 
-    private val dictateLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) {
-            controller.sendMessage(spoken)
-        }
-    }
-
     private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Foreground notifications work silently if granted; app remains functional if denied.
     }
 
     private val audioPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) launchOfflineDictation()
+        val taskId = pendingMicPermissionFor
+        pendingMicPermissionFor = null
+        if (!granted) controller.reportVoiceStatus("Allow microphone access to dictate.")
+        else if (taskId != null && isDictatingIn(taskId)) startOfflineDictation(taskId)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -177,10 +192,25 @@ class MainActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.getDefault()
-                ttsReady = true
+        tts = TextToSpeech(this) { status -> runOnUiThread { ttsReady = status == TextToSpeech.SUCCESS } }
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String) = Unit
+            override fun onDone(utteranceId: String) = runOnUiThread {
+                if (utteranceId == lastUtteranceId) clearSpeech()
+            }
+            @Deprecated("Android calls this method on older engines")
+            override fun onError(utteranceId: String) = runOnUiThread {
+                if (ttsRequestId?.let { utteranceId.startsWith(it) } == true) {
+                    stopSpeaking()
+                    controller.reportVoiceStatus("The installed voice could not read this reply.")
+                }
+            }
+        })
+        lifecycleScope.launch {
+            controller.state.collect { state ->
+                val listening = listeningTaskId
+                if (listening != null && !isDictatingIn(listening)) stopDictating()
+                if (state.route != KeelRoute.CHAT || state.isGenerating) stopSpeaking()
             }
         }
 
@@ -205,22 +235,15 @@ class MainActivity : ComponentActivity() {
                     onImportModelClick = {
                         importModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                     },
-                    onDictateClick = {
-                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            launchOfflineDictation()
-                        } else {
-                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                    onDictateClick = ::toggleOfflineDictation,
+                    onSpeakText = ::toggleSpeak,
+                    voiceInputStatus = when {
+                        listeningTaskId == null -> null
+                        transcribing -> "Transcribing offline…"
+                        else -> "Listening offline…"
                     },
-                    onSpeakText = { text ->
-                        if (ttsReady) {
-                            if (tts?.isSpeaking == true) {
-                                tts?.stop()
-                            } else {
-                                tts?.speak(text.take(3_900), TextToSpeech.QUEUE_FLUSH, null, "keel-reply")
-                            }
-                        }
-                    },
+                    dictatedDraft = dictatedDraft,
+                    onDictatedDraftConsumed = { dictatedDraft = null },
                     onSharePreview = { payload -> sharePreviewFile(payload) }
                 )
             }
@@ -237,9 +260,15 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStop() {
+        stopDictating()
+        stopSpeaking()
+        super.onStop()
+    }
+
     override fun onDestroy() {
-        tts?.stop()
         tts?.shutdown()
+        tts = null
         super.onDestroy()
     }
 
@@ -314,13 +343,127 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchOfflineDictation() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Keel (offline)")
+    private fun isDictatingIn(taskId: String): Boolean {
+        val state = controller.state.value
+        return state.activeTaskId == taskId && state.route == KeelRoute.CHAT && !state.isGenerating
+    }
+
+    private fun toggleOfflineDictation() {
+        val current = recognition
+        if (current != null) {
+            if (!transcribing) {
+                transcribing = true
+                current.stopListening()
+            }
+            return
         }
-        runCatching { dictateLauncher.launch(intent) }
+        val state = controller.state.value
+        if (!isDictatingIn(state.activeTaskId)) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+        ) {
+            controller.reportVoiceStatus("Offline dictation is unavailable on this device. You can still type a message.")
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingMicPermissionFor = state.activeTaskId
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            startOfflineDictation(state.activeTaskId)
+        }
+    }
+
+    private fun startOfflineDictation(taskId: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !isDictatingIn(taskId)) return
+        stopSpeaking()
+        controller.reportVoiceStatus(null)
+        try {
+            val current = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            recognition = current
+            listeningTaskId = taskId
+            transcribing = false
+            current.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                override fun onEndOfSpeech() {
+                    if (recognition === current) transcribing = true
+                }
+                override fun onError(error: Int) {
+                    if (recognition !== current) return
+                    stopDictating()
+                    controller.reportVoiceStatus(OfflineVoice.recognitionError(error))
+                }
+                override fun onResults(results: Bundle?) {
+                    if (recognition !== current) return
+                    stopDictating()
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                    if (isDictatingIn(taskId) && !text.isNullOrEmpty()) {
+                        dictatedDraft = DictatedDraft(taskId, text)
+                    }
+                }
+            })
+            current.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            })
+        } catch (_: RuntimeException) {
+            stopDictating()
+            controller.reportVoiceStatus("Could not start offline dictation. Check your offline language in Android settings.")
+        }
+    }
+
+    private fun stopDictating() {
+        val current = recognition
+        recognition = null
+        listeningTaskId = null
+        transcribing = false
+        current?.cancel()
+        current?.destroy()
+    }
+
+    private fun toggleSpeak(text: String) {
+        if (ttsRequestId != null) {
+            stopSpeaking()
+            return
+        }
+        val engine = tts
+        val voice = if (ttsReady && engine != null) {
+            OfflineVoice.chooseVoice(engine.voices.orEmpty(), Locale.getDefault())
+        } else null
+        if (engine == null || voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) {
+            controller.reportVoiceStatus("Install an offline text-to-speech voice for your language in Android settings.")
+            return
+        }
+        val chunks = OfflineVoice.spokenChunks(text, TextToSpeech.getMaxSpeechInputLength())
+        if (chunks.isEmpty()) return
+        stopDictating()
+        controller.reportVoiceStatus(null)
+        val requestId = UUID.randomUUID().toString()
+        ttsRequestId = requestId
+        lastUtteranceId = "$requestId-${chunks.lastIndex}"
+        chunks.forEachIndexed { index, chunk ->
+            val queue = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            if (engine.speak(chunk, queue, null, "$requestId-$index") == TextToSpeech.ERROR) {
+                stopSpeaking()
+                controller.reportVoiceStatus("The installed voice could not read this reply.")
+                return
+            }
+        }
+    }
+
+    private fun clearSpeech() {
+        ttsRequestId = null
+        lastUtteranceId = null
+    }
+
+    private fun stopSpeaking() {
+        if (ttsRequestId != null) tts?.stop()
+        clearSpeech()
     }
 
     private fun sharePreviewFile(payload: PreviewPayload) {

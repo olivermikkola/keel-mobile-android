@@ -10,6 +10,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
+data class DictatedDraft(val taskId: String, val text: String)
+
 @Composable
 fun KeelAppRoot(
     controller: KeelController,
@@ -20,7 +22,10 @@ fun KeelAppRoot(
     onImportModelClick: () -> Unit,
     onDictateClick: () -> Unit,
     onSpeakText: (String) -> Unit,
-    onSharePreview: (PreviewPayload) -> Unit
+    onSharePreview: (PreviewPayload) -> Unit,
+    voiceInputStatus: String? = null,
+    dictatedDraft: DictatedDraft? = null,
+    onDictatedDraftConsumed: () -> Unit = {}
 ) {
     val state by controller.state.collectAsState()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -82,6 +87,9 @@ fun KeelAppRoot(
                 onExportChatClick = { onSharePreview(controller.exportActiveChatMarkdown()) },
                 onOpenPublishClick = { controller.openPublishSheet() },
                 onDictateClick = onDictateClick,
+                voiceInputStatus = voiceInputStatus,
+                dictatedDraft = dictatedDraft,
+                onDictatedDraftConsumed = onDictatedDraftConsumed,
                 onSpeakText = onSpeakText,
                 onApplyProposal = { controller.applyProposal(it) },
                 onDiscardProposal = { controller.discardProposal(it) },
