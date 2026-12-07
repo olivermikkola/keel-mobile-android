@@ -144,7 +144,8 @@ object DynamicToolSelector {
         var score = 0
         val keywords: Map<String, List<String>> = mapOf(
             "run_sql" to listOf("csv", "table", "sql", "sum", "average", "total", "row", "column", "count", "group", "sheet"),
-            "run_js" to listOf("calculate", "compute", "script", "javascript", "transform", "parse", "json", "sort"),
+            "run_js" to listOf("script", "javascript", "transform", "parse", "json", "sort"),
+            "calculate" to listOf("calculate", "compute", "convert", "percent", "%", "sqrt", "celsius", "fahrenheit", "miles", "km", "kg", "pounds"),
             "search_repo" to listOf("find", "search", "where", "grep", "locate", "symbol"),
             "read_file" to listOf("read", "open", "show", "inspect", "file", "lines"),
             "list_files" to listOf("list", "files", "folder", "directory", "what files"),

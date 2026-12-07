@@ -390,6 +390,7 @@ class AgentLoop(
                     }
                     ToolExecOutcome(res.output)
                 }
+                "calculate" -> ToolExecOutcome(CalculateTool.execute(call.arguments))
                 "read_url" -> {
                     val url = call.arguments["url"] ?: throw IllegalArgumentException("url is required")
                     if (!ReadUrl.isAllowed(url, allowedUrls)) {

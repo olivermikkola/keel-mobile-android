@@ -23,6 +23,7 @@ enum class ChatMode {
             "search_repo",
             "read_file",
             "list_files",
+            "calculate",
             "read_url",
             "web_search",
             "github_repos",
