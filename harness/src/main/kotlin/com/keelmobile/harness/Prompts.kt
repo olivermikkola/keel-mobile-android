@@ -123,7 +123,7 @@ Reminder:
     fun toolLines(set: ToolSet): List<String> = when (set) {
         ToolSet.DIRECTOR -> readTools + editTools + jsEditTools
         ToolSet.REPOSITORY -> readTools + jsReadTools
-        ToolSet.LOCAL -> (readTools + editTools + sqlTools + jsEditTools + webTools).map { line ->
+        ToolSet.LOCAL -> (readTools + editTools + sqlTools + jsEditTools + listOf(CalculateTool.tool) + webTools).map { line ->
             line
                 .replace("Search every text file of the repository at once.", "Search every file of this chat at once.")
                 .replace("The path must not exist yet and its folder must exist.", "The path must not exist yet. Folders are created as needed.")
