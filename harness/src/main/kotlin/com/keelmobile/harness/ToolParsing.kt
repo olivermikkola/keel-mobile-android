@@ -45,28 +45,22 @@ object ToolCallText {
     }
 
     fun visibleReply(output: String): String {
-        val idx = output.lastIndexOf("</think>")
-        if (idx >= 0) {
-            val before = output.substring(0, idx)
-            if (!before.contains("<tool_call>") && !before.contains("<function")) {
-                val after = output.substring(idx + "</think>".length).trim()
-                if (after.isNotEmpty()) return after
-                val cleanedBefore = before.replace("<think>", "").trim()
-                if (cleanedBefore.isNotEmpty()) return cleanedBefore
-            }
+        val (thinking, visible) = KeelToolProtocol.splitThinking(output)
+        if (visible.isNotEmpty()) return visible
+        if (thinking.isNotEmpty() && !output.contains("</think>") && !output.contains("</thought>")) {
+            return thinking
         }
-        if (output.startsWith("<think>")) {
-            return output.removePrefix("<think>").trim()
-        }
-        return output
+        return visible
     }
 
     fun cleanReply(output: String): Pair<String, Boolean> {
-        val segments = output.split("```").toMutableList()
+        val (_, afterThink) = KeelToolProtocol.splitThinking(output)
+        val fences = KeelToolProtocol.fencedCodeRanges(afterThink)
+        val sb = StringBuilder()
         var removed = false
-        var i = 0
-        while (i < segments.size) {
-            var seg = segments[i]
+        var pos = 0
+        fun processPlain(segment: String) {
+            var seg = segment
             for (pattern in STRAY_BLOCKS) {
                 val cleaned = pattern.replace(seg, "")
                 if (cleaned != seg) {
@@ -74,25 +68,24 @@ object ToolCallText {
                     seg = cleaned
                 }
             }
-            segments[i] = seg
-            i += 2
-        }
-        var text = segments.joinToString("```")
-        val closeThink = text.lastIndexOf("</think>")
-        if (closeThink >= 0 && !text.substring(0, closeThink).contains("```")) {
-            val after = text.substring(closeThink + "</think>".length).trim()
-            if (after.isNotEmpty()) text = after
-        }
-        val parts = text.split("```").mapIndexed { index, part ->
-            if (index % 2 != 0) part
-            else {
-                val cleaned = STRAY_TAG.replace(part, "")
-                if (cleaned != part) removed = true
-                cleaned
+            val cleanedTags = STRAY_TAG.replace(seg, "")
+            if (cleanedTags != seg) {
+                removed = true
+                seg = cleanedTags
             }
+            sb.append(seg)
         }
-        text = parts.joinToString("```")
-        val visible = visibleReply(text).trim()
+        for (range in fences) {
+            if (range.first > pos) {
+                processPlain(afterThink.substring(pos, range.first))
+            }
+            sb.append(afterThink.substring(range.first, range.last + 1))
+            pos = range.last + 1
+        }
+        if (pos < afterThink.length) {
+            processPlain(afterThink.substring(pos))
+        }
+        val visible = sb.toString().trim()
         val finalText = if (visible.isEmpty() && removed) BROKEN_ONLY else visible
         return finalText to removed
     }
