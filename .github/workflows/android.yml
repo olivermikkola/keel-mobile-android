@@ -38,7 +38,16 @@ jobs:
       - name: Prepare pinned llama.cpp b12367
         run: bash scripts/prepare-llama.sh
 
+      - name: Checkout conformance fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: olivermikkola/keel-arena
+          sparse-checkout: conformance
+          path: .conformance-arena
+
       - name: Run harness unit tests
+        env:
+          KEEL_CONFORMANCE_DIR: ${{ github.workspace }}/.conformance-arena/conformance
         run: ./gradlew :harness:test --no-daemon
 
       - name: Run Android unit & Compose UI tests
