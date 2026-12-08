@@ -179,7 +179,7 @@ Call one function at a time and wait for its result. The map above lists names o
                 tool
             }
         }
-        val baseTools = (catalog + if (webSearch) listOf(WebSearch.tool) else emptyList()).filter { tool ->
+        val baseTools = (catalog + if (webSearch) listOf(WebSearch.tool, WikipediaTool.tool, WeatherTool.tool) else emptyList()).filter { tool ->
             val name = toolName(tool)
             (app == null || name in app.tools) && effectiveMode.offers(name)
         }

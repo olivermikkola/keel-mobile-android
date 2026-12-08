@@ -267,6 +267,7 @@ object DynamicToolSelector {
             "run_js" to listOf("script", "javascript", "transform", "parse", "json", "sort"),
             "calculate" to listOf("calculate", "compute", "convert", "percent", "%", "sqrt", "celsius", "fahrenheit", "miles", "km", "kg", "pounds"),
             "weather" to listOf("weather", "forecast", "temperature", "rain", "snow", "umbrella", "sunny", "cloudy", "windy", "degrees"),
+            "wikipedia" to listOf("wikipedia", "wiki", "who is", "what is", "history of", "biography", "encyclopedia", "population", "capital of"),
             "search_repo" to listOf("find", "search", "where", "grep", "locate", "symbol"),
             "read_file" to listOf("read", "open", "show", "inspect", "file", "lines"),
             "list_files" to listOf("list", "files", "folder", "directory", "what files"),
