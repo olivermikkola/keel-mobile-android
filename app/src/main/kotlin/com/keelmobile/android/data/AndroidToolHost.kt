@@ -3,6 +3,7 @@ package com.keelmobile.android.data
 import com.keelmobile.harness.ReadUrl
 import com.keelmobile.harness.TaskWorkspace
 import com.keelmobile.harness.ToolHost
+import com.keelmobile.harness.WeatherTool
 import com.keelmobile.harness.WebSearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,29 +72,76 @@ class AndroidToolHost(
 
     override suspend fun searchWeb(query: String): List<WebSearch.ResultItem> = withContext(Dispatchers.IO) {
         val apiKey = credentials.get(AndroidKeystoreCredentialStore.KEY_BRAVE_SEARCH)
-            ?: throw IllegalStateException("Brave Search API key is not set. Add it in Connections.")
-        val url = "https://api.search.brave.com/res/v1/web/search".toHttpUrl().newBuilder()
-            .addQueryParameter("q", query)
-            .addQueryParameter("count", "6")
-            .build()
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json")
-            .header("X-Subscription-Token", apiKey)
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Brave Search failed (HTTP ${resp.code}).")
-            val text = resp.body?.string().orEmpty()
-            val root = json.parseToJsonElement(text).jsonObject
-            val results = root["web"]?.jsonObject?.get("results")?.jsonArray ?: return@withContext emptyList()
-            results.mapNotNull { el ->
-                val obj = el.jsonObject
-                val title = obj["title"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val itemUrl = obj["url"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val desc = obj["description"]?.jsonPrimitive?.content.orEmpty()
-                WebSearch.ResultItem(title, itemUrl, desc)
+        if (!apiKey.isNullOrBlank()) {
+            val url = "https://api.search.brave.com/res/v1/web/search".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("count", "6")
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("X-Subscription-Token", apiKey)
+                .build()
+            return@withContext httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Brave Search failed (HTTP ${resp.code}).")
+                val text = resp.body?.string().orEmpty()
+                val root = json.parseToJsonElement(text).jsonObject
+                val results = root["web"]?.jsonObject?.get("results")?.jsonArray ?: return@use emptyList()
+                results.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    val title = obj["title"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    val itemUrl = obj["url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    val desc = obj["description"]?.jsonPrimitive?.content.orEmpty()
+                    WebSearch.ResultItem(title, itemUrl, desc)
+                }
             }
         }
+        val ddgUrl = "https://html.duckduckgo.com/html/".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .build()
+        val req = Request.Builder()
+            .url(ddgUrl)
+            .header("User-Agent", "KeelMobile-Android/0.2")
+            .header("Accept", "text/html")
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.source()?.use { src ->
+                src.request(WebSearch.RESPONSE_LIMIT.toLong())
+                val avail = minOf(src.buffer.size, WebSearch.RESPONSE_LIMIT.toLong())
+                src.buffer.readByteArray(avail).toString(Charsets.UTF_8)
+            }.orEmpty()
+            WebSearch.parseDuckDuckGoHtml(body, resp.code)
+        }
+    }
+
+    override suspend fun lookupWeather(location: String, days: Int): String = withContext(Dispatchers.IO) {
+        val geoReq = Request.Builder()
+            .url(WeatherTool.geocodeUrl(location))
+            .header("Accept", "application/json")
+            .header("User-Agent", "KeelMobile-Android/0.2")
+            .build()
+        val place = httpClient.newCall(geoReq).execute().use { resp ->
+            val bytes = resp.body?.source()?.use { src ->
+                src.request(WeatherTool.RESPONSE_LIMIT.toLong())
+                val avail = minOf(src.buffer.size, WeatherTool.RESPONSE_LIMIT.toLong())
+                src.buffer.readByteArray(avail)
+            } ?: ByteArray(0)
+            WeatherTool.parsePlace(bytes, resp.code, location)
+        }
+        val fcReq = Request.Builder()
+            .url(WeatherTool.forecastUrl(place, days))
+            .header("Accept", "application/json")
+            .header("User-Agent", "KeelMobile-Android/0.2")
+            .build()
+        val forecast = httpClient.newCall(fcReq).execute().use { resp ->
+            val bytes = resp.body?.source()?.use { src ->
+                src.request(WeatherTool.RESPONSE_LIMIT.toLong())
+                val avail = minOf(src.buffer.size, WeatherTool.RESPONSE_LIMIT.toLong())
+                src.buffer.readByteArray(avail)
+            } ?: ByteArray(0)
+            WeatherTool.parseForecast(bytes, resp.code)
+        }
+        WeatherTool.render(place, forecast)
     }
 
     override suspend fun requestMemoryApproval(fact: String): Boolean =

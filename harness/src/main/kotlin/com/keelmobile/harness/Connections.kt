@@ -64,8 +64,11 @@ object ReadUrl {
 }
 
 object WebSearch {
+    const val MAX_RESULTS = 6
+    const val RESPONSE_LIMIT = 512 * 1024
+
     val tool: String =
-        """{"type":"function","function":{"name":"web_search","description":"Search the web using Brave Search. Always asks the user to approve the exact query before sending anything. Returns titles, URLs and short snippets.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}}"""
+        """{"type":"function","function":{"name":"web_search","description":"Search the web (Brave Search when configured, otherwise DuckDuckGo). Always asks the user to approve the exact query before sending anything. Returns titles, URLs and short snippets.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}}"""
 
     @Serializable
     data class ResultItem(
@@ -73,6 +76,123 @@ object WebSearch {
         val url: String,
         val snippet: String
     )
+
+    private val DDG_LINK_REGEX = Regex(
+        """<a\b[^>]*\bclass=["'][^"']*\bresult__a\b[^"']*["'][^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)</a>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DDG_ALT_LINK_REGEX = Regex(
+        """<a\b[^>]*\bhref=["']([^"']+)["'][^>]*\bclass=["'][^"']*\bresult__a\b[^"']*["'][^>]*>([\s\S]*?)</a>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DDG_SNIPPET_REGEX = Regex(
+        """<(?:a|div|span)\b[^>]*\bclass=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>([\s\S]*?)</(?:a|div|span)>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val HTML_TAG_REGEX = Regex("<[^>]+>")
+
+    /**
+     * Parses results from `https://html.duckduckgo.com/html/` HTML, handling both
+     * single- and double-quoted attributes, decoding `uddg` redirect targets, and
+     * stripping HTML tags/entities.
+     */
+    fun parseDuckDuckGoHtml(html: String, status: Int, count: Int = MAX_RESULTS): List<ResultItem> {
+        when (status) {
+            200 -> Unit
+            202, 403 -> throw IllegalStateException("DuckDuckGo requested a bot check. Try again later or add a Brave Search API key.")
+            429 -> throw IllegalStateException("Web search rate limit reached. Try again shortly.")
+            else -> throw IllegalStateException("DuckDuckGo search failed (HTTP $status).")
+        }
+        if (html.toByteArray(Charsets.UTF_8).size > RESPONSE_LIMIT) {
+            throw IllegalStateException("DuckDuckGo returned an oversized response.")
+        }
+        val lower = html.lowercase()
+        if ("anomaly-modal" in lower || "bots use duckduckgo" in lower || "challenge-form" in lower || "cc=botnet" in lower) {
+            throw IllegalStateException("DuckDuckGo requested a bot check. Try again later or add a Brave Search API key.")
+        }
+        val limit = count.coerceIn(1, MAX_RESULTS)
+        var linkMatches = DDG_LINK_REGEX.findAll(html).toList()
+        if (linkMatches.isEmpty()) {
+            linkMatches = DDG_ALT_LINK_REGEX.findAll(html).toList()
+        }
+        val snippetMatches = DDG_SNIPPET_REGEX.findAll(html).toList()
+        val results = mutableListOf<ResultItem>()
+        val seen = mutableSetOf<String>()
+
+        for ((idx, match) in linkMatches.withIndex()) {
+            if (results.size >= limit) break
+            val rawHref = decodeEntities(match.groupValues[1])
+            val resolved = decodeDuckDuckGoUrl(rawHref) ?: continue
+            if (!seen.add(resolved)) continue
+            val title = plainHtml(match.groupValues[2], 120)
+            val nextStart = if (idx + 1 < linkMatches.size) linkMatches[idx + 1].range.first else html.length
+            val snippetMatch = snippetMatches.firstOrNull {
+                it.range.first > match.range.first && it.range.first < nextStart
+            }
+            val snippet = snippetMatch?.let { plainHtml(it.groupValues[1], 300) }.orEmpty()
+            val fallbackTitle = runCatching { URI(resolved).host }.getOrNull().orEmpty().ifEmpty { resolved }
+            results += ResultItem(title = title.ifEmpty { fallbackTitle }, url = resolved, snippet = snippet)
+        }
+        return results
+    }
+
+    /**
+     * Decodes DuckDuckGo `/l/?uddg=...` redirect URLs or direct http(s) URLs.
+     * Rejects ad redirects (`/y.js`), non-http(s) schemes, and URLs with credentials.
+     */
+    fun decodeDuckDuckGoUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val candidate = when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "https://html.duckduckgo.com$trimmed"
+            else -> trimmed
+        }
+        val parsed = runCatching { URI(candidate) }.getOrNull() ?: return null
+        val host = parsed.host?.lowercase() ?: return null
+        if (host.endsWith("duckduckgo.com")) {
+            if (parsed.rawPath?.contains("/y.js") == true) return null
+            val query = parsed.rawQuery ?: return null
+            val uddg = query.split('&')
+                .mapNotNull { part ->
+                    val eq = part.indexOf('=')
+                    if (eq < 0) null
+                    else part.substring(0, eq) to part.substring(eq + 1)
+                }
+                .firstOrNull { it.first == "uddg" }
+                ?.second
+                ?: return null
+            val decoded = runCatching { java.net.URLDecoder.decode(uddg, Charsets.UTF_8.name()) }.getOrNull()
+                ?: return null
+            return validatedWebUrl(decoded)
+        }
+        return validatedWebUrl(candidate)
+    }
+
+    private fun validatedWebUrl(raw: String): String? {
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        if (uri.host.isNullOrBlank()) return null
+        if (uri.userInfo != null) return null
+        return uri.toString()
+    }
+
+    private fun decodeEntities(s: String): String = s
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+
+    private fun plainHtml(raw: String, limit: Int): String {
+        val cleaned = decodeEntities(HTML_TAG_REGEX.replace(raw, " "))
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (cleaned.length <= limit) cleaned else cleaned.take(limit - 1).trimEnd() + "…"
+    }
 
     fun formatResults(query: String, items: List<ResultItem>): String {
         if (items.isEmpty()) return "No web results found for \"$query\"."
@@ -146,6 +266,7 @@ object DynamicToolSelector {
             "run_sql" to listOf("csv", "table", "sql", "sum", "average", "total", "row", "column", "count", "group", "sheet"),
             "run_js" to listOf("script", "javascript", "transform", "parse", "json", "sort"),
             "calculate" to listOf("calculate", "compute", "convert", "percent", "%", "sqrt", "celsius", "fahrenheit", "miles", "km", "kg", "pounds"),
+            "weather" to listOf("weather", "forecast", "temperature", "rain", "snow", "umbrella", "sunny", "cloudy", "windy", "degrees"),
             "search_repo" to listOf("find", "search", "where", "grep", "locate", "symbol"),
             "read_file" to listOf("read", "open", "show", "inspect", "file", "lines"),
             "list_files" to listOf("list", "files", "folder", "directory", "what files"),

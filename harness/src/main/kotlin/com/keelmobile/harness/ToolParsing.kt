@@ -213,6 +213,7 @@ data class DirectorCall(
             "run_sql" -> "Run SQL"
             "run_js" -> "Run JavaScript"
             "calculate" -> "Calculate"
+            "weather" -> "Check weather · ${arguments["location"].orEmpty()}"
             "web_search" -> "Search the web"
             "read_url" -> {
                 val host = runCatching { URI(arguments["url"].orEmpty()).host }.getOrNull().orEmpty()
@@ -237,7 +238,7 @@ data class DirectorCall(
 
         private val ALLOWED_TOOLS = setOf(
             "list_files", "search_file", "search_repo", "read_file",
-            "run_sql", "run_js", "calculate",
+            "run_sql", "run_js", "calculate", "weather",
             "propose_edit", "stage_file_edit", "create_file", "delete_file", "rename_file",
             "run_ci", "finish_task",
             "read_url", "web_search",
