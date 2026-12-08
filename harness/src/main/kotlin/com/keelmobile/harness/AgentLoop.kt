@@ -88,7 +88,10 @@ interface ToolHost {
         throw IllegalStateException("Reading web pages is unavailable.")
 
     suspend fun searchWeb(query: String): List<WebSearch.ResultItem> =
-        throw IllegalStateException("Web search is not configured. Add a Brave Search API key in Connections.")
+        throw IllegalStateException("Web search is unavailable.")
+
+    suspend fun lookupWeather(location: String, days: Int): String =
+        throw IllegalStateException("Weather lookup is unavailable.")
 
     suspend fun requestWebSearchApproval(query: String): Boolean = false
 
@@ -391,6 +394,10 @@ class AgentLoop(
                     ToolExecOutcome(res.output)
                 }
                 "calculate" -> ToolExecOutcome(CalculateTool.execute(call.arguments))
+                "weather" -> {
+                    val (location, days) = WeatherTool.parseArguments(call.arguments)
+                    ToolExecOutcome(host.lookupWeather(location, days))
+                }
                 "read_url" -> {
                     val url = call.arguments["url"] ?: throw IllegalArgumentException("url is required")
                     if (!ReadUrl.isAllowed(url, allowedUrls)) {
