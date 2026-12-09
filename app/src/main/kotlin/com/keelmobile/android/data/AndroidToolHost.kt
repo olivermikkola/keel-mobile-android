@@ -5,6 +5,7 @@ import com.keelmobile.harness.TaskWorkspace
 import com.keelmobile.harness.ToolHost
 import com.keelmobile.harness.WeatherTool
 import com.keelmobile.harness.WebSearch
+import com.keelmobile.harness.WikipediaTool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -143,6 +144,23 @@ class AndroidToolHost(
         }
         WeatherTool.render(place, forecast)
     }
+
+    override suspend fun lookupWikipedia(query: String, language: String): List<WikipediaTool.Article> =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url(WikipediaTool.requestUrl(query, language))
+                .header("Accept", "application/json")
+                .header("User-Agent", WikipediaTool.USER_AGENT)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val bytes = resp.body?.source()?.use { src ->
+                    src.request(WikipediaTool.RESPONSE_LIMIT.toLong())
+                    val avail = minOf(src.buffer.size, WikipediaTool.RESPONSE_LIMIT.toLong())
+                    src.buffer.readByteArray(avail)
+                } ?: ByteArray(0)
+                WikipediaTool.parseResults(bytes, resp.code)
+            }
+        }
 
     override suspend fun requestMemoryApproval(fact: String): Boolean =
         onAskMemoryApproval(fact)

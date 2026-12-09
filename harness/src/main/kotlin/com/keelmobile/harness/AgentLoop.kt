@@ -93,6 +93,9 @@ interface ToolHost {
     suspend fun lookupWeather(location: String, days: Int): String =
         throw IllegalStateException("Weather lookup is unavailable.")
 
+    suspend fun lookupWikipedia(query: String, language: String): List<WikipediaTool.Article> =
+        throw IllegalStateException("Wikipedia lookup is unavailable.")
+
     suspend fun requestWebSearchApproval(query: String): Boolean = false
 
     suspend fun requestMemoryApproval(fact: String): Boolean = false
@@ -397,6 +400,21 @@ class AgentLoop(
                 "weather" -> {
                     val (location, days) = WeatherTool.parseArguments(call.arguments)
                     ToolExecOutcome(host.lookupWeather(location, days))
+                }
+                "wikipedia" -> {
+                    val (query, language) = WikipediaTool.parseArguments(call.arguments)
+                    val label = if (language == WikipediaTool.DEFAULT_LANGUAGE) {
+                        "Wikipedia: $query"
+                    } else {
+                        "Wikipedia ($language): $query"
+                    }
+                    val approved = host.requestWebSearchApproval(label)
+                    if (!approved) {
+                        return ToolExecOutcome("User declined the Wikipedia lookup for \"$query\".", isError = false)
+                    }
+                    val articles = host.lookupWikipedia(query, language)
+                    articles.forEach { allowedUrls += it.url }
+                    ToolExecOutcome(WikipediaTool.render(articles, query))
                 }
                 "read_url" -> {
                     val url = call.arguments["url"] ?: throw IllegalArgumentException("url is required")
