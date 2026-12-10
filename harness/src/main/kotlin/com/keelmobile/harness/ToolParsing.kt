@@ -39,9 +39,13 @@ object ToolCallText {
     private val STRAY_TAG = Regex("""</?(?:think|tool_call|function|param(?:eter)?)(?:[= ][^>\n]*)?>""")
 
     fun afterThink(output: String): String {
-        val idx = output.lastIndexOf("</think>")
-        if (idx < 0) return ""
-        return output.substring(idx + "</think>".length).trim()
+        val thinkIdx = output.lastIndexOf("</think>")
+        val thoughtIdx = output.lastIndexOf("</thought>")
+        return when {
+            thinkIdx < 0 && thoughtIdx < 0 -> ""
+            thoughtIdx > thinkIdx -> output.substring(thoughtIdx + "</thought>".length).trim()
+            else -> output.substring(thinkIdx + "</think>".length).trim()
+        }
     }
 
     fun visibleReply(output: String): String {
