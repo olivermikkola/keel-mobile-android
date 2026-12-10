@@ -162,6 +162,23 @@ class AndroidToolHost(
             }
         }
 
+    override suspend fun lookupMaps(query: String, count: Int): List<MapsTool.Place> =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url(MapsTool.requestUrl(query, count))
+                .header("Accept", "application/json")
+                .header("User-Agent", MapsTool.USER_AGENT)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val bytes = resp.body?.source()?.use { src ->
+                    src.request(MapsTool.RESPONSE_LIMIT.toLong())
+                    val avail = minOf(src.buffer.size, MapsTool.RESPONSE_LIMIT.toLong())
+                    src.buffer.readByteArray(avail)
+                } ?: ByteArray(0)
+                MapsTool.parseResults(bytes, resp.code)
+            }
+        }
+
     override suspend fun requestMemoryApproval(fact: String): Boolean =
         onAskMemoryApproval(fact)
 

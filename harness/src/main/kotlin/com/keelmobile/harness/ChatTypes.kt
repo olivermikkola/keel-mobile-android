@@ -26,6 +26,7 @@ enum class ChatMode {
             "calculate",
             "weather",
             "wikipedia",
+            "maps_search",
             "read_url",
             "web_search",
             "github_repos",

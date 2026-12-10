@@ -96,6 +96,9 @@ interface ToolHost {
     suspend fun lookupWikipedia(query: String, language: String): List<WikipediaTool.Article> =
         throw IllegalStateException("Wikipedia lookup is unavailable.")
 
+    suspend fun lookupMaps(query: String, count: Int): List<MapsTool.Place> =
+        throw IllegalStateException("Maps lookup is unavailable.")
+
     suspend fun requestWebSearchApproval(query: String): Boolean = false
 
     suspend fun requestMemoryApproval(fact: String): Boolean = false
@@ -415,6 +418,16 @@ class AgentLoop(
                     val articles = host.lookupWikipedia(query, language)
                     articles.forEach { allowedUrls += it.url }
                     ToolExecOutcome(WikipediaTool.render(articles, query))
+                }
+                "maps_search" -> {
+                    val (query, count) = MapsTool.parseArguments(call.arguments)
+                    val approved = host.requestWebSearchApproval("Maps: $query")
+                    if (!approved) {
+                        return ToolExecOutcome("User declined the maps search for \"$query\".", isError = false)
+                    }
+                    val places = host.lookupMaps(query, count)
+                    places.mapNotNull { it.mapLink }.forEach { allowedUrls += it }
+                    ToolExecOutcome(MapsTool.render(places, query))
                 }
                 "read_url" -> {
                     val url = call.arguments["url"] ?: throw IllegalArgumentException("url is required")
