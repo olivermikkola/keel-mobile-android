@@ -1,5 +1,6 @@
 package com.keelmobile.android.data
 
+import com.keelmobile.harness.MapsTool
 import com.keelmobile.harness.ReadUrl
 import com.keelmobile.harness.TaskWorkspace
 import com.keelmobile.harness.ToolHost
@@ -159,6 +160,23 @@ class AndroidToolHost(
                     src.buffer.readByteArray(avail)
                 } ?: ByteArray(0)
                 WikipediaTool.parseResults(bytes, resp.code)
+            }
+        }
+
+    override suspend fun lookupMaps(query: String, count: Int): List<MapsTool.Place> =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url(MapsTool.requestUrl(query, count))
+                .header("Accept", "application/json")
+                .header("User-Agent", MapsTool.USER_AGENT)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val bytes = resp.body?.source()?.use { src ->
+                    src.request(MapsTool.RESPONSE_LIMIT.toLong())
+                    val avail = minOf(src.buffer.size, MapsTool.RESPONSE_LIMIT.toLong())
+                    src.buffer.readByteArray(avail)
+                } ?: ByteArray(0)
+                MapsTool.parseResults(bytes, resp.code)
             }
         }
 
