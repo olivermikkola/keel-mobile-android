@@ -1,5 +1,6 @@
 package com.keelmobile.android.data
 
+import com.keelmobile.harness.MapsTool
 import com.keelmobile.harness.ReadUrl
 import com.keelmobile.harness.TaskWorkspace
 import com.keelmobile.harness.ToolHost
