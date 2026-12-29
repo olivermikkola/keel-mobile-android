@@ -1,6 +1,6 @@
 <img src="docs/brand/mark.svg" width="64" height="64" alt="Keel jade and rust sail" />
 
-# Keel Mobile (Android)
+# Keel for Android
 
 [![Android CI](https://github.com/olivermikkola/keel-mobile-android/actions/workflows/android.yml/badge.svg)](https://github.com/olivermikkola/keel-mobile-android/actions/workflows/android.yml)
 
@@ -12,9 +12,8 @@ No computer. No model server. No cloud model behind it.
 [Harness architecture](docs/HARNESS.md) · [Building & installing](docs/BUILDING.md) · [Keel product vision](https://github.com/olivermikkola/keel-code/blob/main/docs/VISION.md)
 
 **Pre-alpha.** [Build the debug APK from source](#build--install) to try it on
-Android 9 or later. The documented checks cover the JVM, emulator-style UI,
-and a Linux host run of the native runtime. Physical phone performance and
-battery use still need validation.
+Android 9 or later. It has not been measured on a physical phone yet: the checks
+so far are JVM tests, simulated UI tests and a run of the native code on Linux.
 
 ## Android capabilities
 
@@ -56,8 +55,7 @@ Utility models: **Search by meaning** (`embeddinggemma-300M-Q8_0`, 334 MB, nativ
 
 **Pre-alpha (v0.2.0-alpha, Android 9+ / API 28+).** What is verified today:
 
-- **Harness unit tests (`:harness:test`):** 18/18 passing on JVM (prompts, lazy GBNF grammars, tool recovery, guards/compaction, SQLite virtual disk & `diffAgainstBase`, SQL sandbox, Rhino JS sandbox, viewers, `AgentLoop`, `ScheduledTask`, `LocalFolderPolicy`, `GitHubPublishPlanner`, and Android RAM tiers).
-- **Android unit & Compose UI tests (`:app:testDebugUnitTest`):** 7/7 passing (plus 1 opt-in live-GGUF test) with `MockWebServer` (resumable `Range` download, ignored-`Range` restart, SHA-256 rejection, GGUF import, full GitHub blobs → tree → commit → ref → Pull Request publish flow) and Robolectric Jetpack Compose UI (CSV attach → `run_sql` → `create_file` proposal card → explicit **Apply** → Library → Mode toggle → Models → Vulkan GPU toggle → Share Sheet intake → Markdown export → Scheduled Tasks CRUD → thermal fail-closed).
+- **Unit and UI tests**, run by [Android CI](https://github.com/olivermikkola/keel-mobile-android/actions/workflows/android.yml) on every change: the harness on the JVM (`:harness:test`), then the app with a mock web server and Robolectric Compose UI (`:app:testDebugUnitTest`). Tests that need a real model are opt-in.
 - **Native Android APK (`:app:assembleDebug`):** Builds a signed debug APK bundling `lib/arm64-v8a/libkeel_llama.so` (verified linked against `libvulkan.so` with `ggml-vulkan` + `mtmd` + `llama`) and `lib/x86_64/libkeel_llama.so` (`mtmd` + `llama`).
 - **Live local-model JNI smoke tests** (same `app/src/main/cpp/keel_llama_jni.cpp` compiled for Linux x86_64 host, 8 CPU threads, running `LiveNativeModelSmokeTest` on `sales.csv`):
 
@@ -110,16 +108,16 @@ docs/                       Harness architecture, building guide, and brand mark
 
 ## The Keel family
 
-One engine, focused surfaces:
-
 | Product | What it is |
 | --- | --- |
-| [Keel Code](https://github.com/olivermikkola/keel-code) | CLI + TUI coding agent for small local models |
-| [Keel Desktop](https://github.com/olivermikkola/keel-desktop) | Everyday local-AI app for macOS, Linux, and Windows |
-| [Keel Mobile (iOS)](https://moesystems.com/keel/mobile/) | Standalone on-device iPhone & iPad agent (TestFlight beta) |
-| **Keel Mobile (Android)** (this repo) | Standalone Android-native on-device agent via `llama.cpp` JNI + Vulkan |
-| [Keel Web](https://moesystems.com/keel/web/) | Browser-local WebGPU AI agent — runs in your browser with no install |
-| [Keel Console](https://github.com/olivermikkola/keel-xbox) | Living-room app for Xbox / TV |
-| [Keel Arena](https://github.com/olivermikkola/keel-arena) | Public benchmarks and scorecards |
+| [Keel Desktop](https://github.com/olivermikkola/keel-desktop) | The everyday app for Mac, Windows and Linux |
+| [Keel for iPhone and iPad](https://moesystems.com/keel/mobile/) | Runs the model on the phone. On the App Store |
+| [Keel Web](https://moesystems.com/keel/web/) | Runs in your browser, nothing to install |
+| [Keel Code](https://github.com/olivermikkola/keel-code) | Coding agent for the terminal |
+| **Keel for Android** (this repo) | Pre-alpha, build it from source |
+| [Keel Arena](https://github.com/olivermikkola/keel-arena) | Benchmarks for local models and agents |
 
+## License
+
+The source is public to read, but it is not open source.
 Copyright (c) 2026 Oliver Mikkola. All rights reserved. See [LICENSE](LICENSE).
