@@ -69,3 +69,17 @@ mode, ask whether it is a tool. A tool needs:
 # Full debug APK build (including native llama.cpp JNI when prepared)
 ./gradlew :app:assembleDebug
 ```
+
+## House rules for pull requests
+
+- If Oliver asked for the work, that is the approval. No labels or sign-off, and
+  no size limit: judge a PR by its code, not its length.
+- One topic per PR, on a branch off current `main`, never stacked. Open it ready
+  for review, not draft.
+- Put real-run output under `## Proof`. A test of a constant is not proof. Say
+  plainly what was not tested.
+- Then merge it yourself once every check on the latest commit has run and passed;
+  don't leave it waiting for Oliver. Fix failing checks.
+- If something can't be proved, leave the PR open and say what is missing.
+- Still ask first: deleting data, changing access or keys, restarting services in
+  use, or publishing anything outside GitHub PR work. Never print secrets.
